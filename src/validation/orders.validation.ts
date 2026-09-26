@@ -39,6 +39,8 @@ const checkoutPayloadSchema = z.object({
   // Round-2 promo/coupon feature — optional. Resolved and re-validated server-side against the
   // authoritative checkout subtotal inside orders.service.ts's createOrder(); never trusted for
   // the discount amount itself, only the code string.
+  // COUPONS DISABLED 2026-09-26 (owner): still accepted (so old clients don't get a 400) but
+  // createOrder() ignores it — uncomment `normalizedCouponCode` in orders.service.ts to bring back.
   couponCode: z.string().trim().max(MAX_COUPON_CODE_LENGTH).optional().or(z.literal('')),
   // New feature: loyalty-points redemption at checkout. Optional — omitted/0 means "don't redeem
   // any" (the existing behavior, unaffected). The number here is only ever a *request*; the

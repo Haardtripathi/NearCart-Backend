@@ -439,7 +439,10 @@ async function createOrderLocked(
 
   assertWithinServiceArea(shop, effectiveLatitude, effectiveLongitude)
 
-  const normalizedCouponCode = normalizeOptionalString(payload.couponCode)
+  // COUPONS DISABLED 2026-09-26 (owner): coupons are off — any code an (old) client still sends
+  // is ignored, so no discount is applied and no redemption is recorded. Uncomment to bring back:
+  // const normalizedCouponCode = normalizeOptionalString(payload.couponCode)
+  const normalizedCouponCode: string | null = null
 
   const createdOrder = await createOrderTransactionWithRetry(async (transaction) => {
     const orderNumber = await createOrderNumber(transaction, placedAt)

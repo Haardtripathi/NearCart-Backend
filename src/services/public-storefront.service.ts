@@ -1055,6 +1055,35 @@ function mapCatalogItemForSearchResult(shop: PublicShopSummaryRow, item: Invento
   }
 }
 
+/**
+ * How well one catalog item answers the customer's query. Each shop's own search only says
+ * "matches", and the results were interleaved shop by shop, so "milk" listed Cadbury Dairy Milk
+ * Silk before Amul Taaza Toned Milk (seen on-device 2026-09-26). Rank, highest first:
+ * the product's category IS the query ("Milk") > category mentions it ("Condensed Milk") >
+ * the name ends with it ("… Toned Milk", the head noun) > whole word in the name ("Milk Bread")
+ * > a word starting with it ("Milkmaid") > anything else the shop matched (brand, description).
+ */
+function searchRelevance(item: InventoryCatalogItem, query: string): number {
+  const normalise = (value: string | null | undefined) =>
+    (value ?? '').toLowerCase().replace(/[^a-z0-9\u0900-\u097f]+/g, ' ').trim()
+  const singular = (word: string) => (word.length > 3 && word.endsWith('s') ? word.slice(0, -1) : word)
+  const q = singular(normalise(query))
+  if (!q) return 0
+  const category = normalise(item.category?.name)
+  const categoryWords = category.split(' ').map(singular)
+  const nameWords = normalise(item.name).split(' ').map(singular)
+  const qWords = q.split(' ')
+  const hasPhrase = (words: string[]) =>
+    words.some((_, start) => qWords.every((word, offset) => words[start + offset] === word))
+
+  if (categoryWords.join(' ') === q) return 100
+  if (hasPhrase(categoryWords)) return 60
+  if (nameWords.slice(-qWords.length).join(' ') === q) return 50
+  if (hasPhrase(nameWords)) return 40
+  if (nameWords.some((word) => word.startsWith(qWords[0]))) return 20
+  return 10
+}
+
 // v1 cross-shop search — a bounded parallel fan-out over the existing per-shop catalog
 // endpoint, not real search infrastructure (no cross-shop index exists). `meta.strategy`
 // documents this in the API response itself, not just here, so it isn't mistaken for
@@ -1086,7 +1115,13 @@ async function searchPublicCatalog(
     limit: SEARCH_PER_SHOP_RESULT_CAP,
     language: options?.language,
   }))
-  const merged = interleaveShopResults(groups, limit)
+  // Interleave EVERYTHING the shops returned (keeps shop variety among equals), then rank by
+  // relevance — a stable sort, so ties keep the interleaved order — and only then cut to `limit`.
+  const merged = interleaveShopResults(groups, Number.MAX_SAFE_INTEGER)
+    .map((entry, position) => ({ entry, position, score: searchRelevance(entry.item, query) }))
+    .sort((a, b) => b.score - a.score || a.position - b.position)
+    .slice(0, limit)
+    .map(({ entry }) => entry)
   // Each shop contributes at most SEARCH_PER_SHOP_RESULT_CAP items, so without this a client had
   // no way to know a shop matched more than it was shown. Keyed by shop id; the client compares
   // it with how many of that shop's items it received to offer "+N more at <shop>".
@@ -1154,7 +1189,12 @@ async function computeTrendingProducts(options?: {
 // cache keyed by the query (coordinates rounded to ~100 m so neighbours share an entry) makes
 // repeat loads instant; live stock/price is still re-validated at cart/checkout time.
 const TRENDING_CACHE_TTL_MS = 60_000
+// Past the TTL, an entry is still served (instantly) for this long while ONE background refresh
+// replaces it — a cold miss cost ~1.7 s on the home screen (measured 2026-09-26). Prices/stock
+// shown here are re-validated at cart and checkout, so a few minutes' staleness is harmless.
+const TRENDING_STALE_MS = 10 * 60_000
 const TRENDING_CACHE_MAX_ENTRIES = 200
+const trendingInFlight = new Map<string, Promise<Awaited<ReturnType<typeof computeTrendingProducts>>>>()
 const trendingCache = new Map<
   string,
   { expiresAt: number; value: Awaited<ReturnType<typeof computeTrendingProducts>> }
@@ -1170,19 +1210,35 @@ async function listTrendingProducts(options?: Parameters<typeof computeTrendingP
     coords ? [coords.latitude.toFixed(3), coords.longitude.toFixed(3)] : null,
   ])
   const cached = trendingCache.get(cacheKey)
+  const now = Date.now()
 
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expiresAt > now) {
     return cached.value
   }
 
-  const value = await computeTrendingProducts(options)
-
-  if (trendingCache.size >= TRENDING_CACHE_MAX_ENTRIES) {
-    trendingCache.clear()
+  // One computation per key at a time — concurrent misses share it.
+  const refresh = () => {
+    const existing = trendingInFlight.get(cacheKey)
+    if (existing) return existing
+    const pending = computeTrendingProducts(options)
+      .then((value) => {
+        if (trendingCache.size >= TRENDING_CACHE_MAX_ENTRIES) {
+          trendingCache.clear()
+        }
+        trendingCache.set(cacheKey, { expiresAt: Date.now() + TRENDING_CACHE_TTL_MS, value })
+        return value
+      })
+      .finally(() => trendingInFlight.delete(cacheKey))
+    trendingInFlight.set(cacheKey, pending)
+    return pending
   }
-  trendingCache.set(cacheKey, { expiresAt: Date.now() + TRENDING_CACHE_TTL_MS, value })
 
-  return value
+  if (cached && cached.expiresAt + TRENDING_STALE_MS > now) {
+    refresh().catch((error) => console.warn('[trending] background refresh failed', error))
+    return cached.value
+  }
+
+  return refresh()
 }
 
 async function getPublicShop(

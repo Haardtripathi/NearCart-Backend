@@ -14,7 +14,8 @@ import {
   updateCustomerAddressHandler,
   updateCustomerProfileHandler,
 } from '../controllers/customer.controller'
-import { validateCouponHandler } from '../controllers/coupon.controller'
+// COUPONS DISABLED 2026-09-26 (owner): uncomment to bring back (and restore the route below).
+// import { validateCouponHandler } from '../controllers/coupon.controller'
 import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
 
@@ -34,7 +35,12 @@ router.get('/favorites/shops', listFavoriteShopsHandler)
 router.get('/favorites/shops/ids', listFavoriteShopIdsHandler)
 router.post('/favorites/shops/:shopId', addFavoriteShopHandler)
 router.delete('/favorites/shops/:shopId', removeFavoriteShopHandler)
-router.post('/coupons/validate', validateCouponHandler)
+// COUPONS DISABLED 2026-09-26 (owner): coupons are off — answer 410 so old app builds show a clear
+// message instead of previewing a discount the order would never apply. Uncomment to bring back:
+// router.post('/coupons/validate', validateCouponHandler)
+router.post('/coupons/validate', (_request, response) => {
+  response.status(410).json({ message: 'Coupons are switched off right now.' })
+})
 router.get('/loyalty', getCustomerLoyaltyHandler)
 
 export default router
