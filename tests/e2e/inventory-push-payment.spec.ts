@@ -89,7 +89,35 @@ describe('buildInventoryPaymentPayload', () => {
 })
 
 describe('POST /orders -> pushSalesOrderToInventory payload', () => {
-  it.each(['COD', 'ONLINE', 'PAY_ON_PICKUP'] as const)(
+  it.each(['ONLINE', 'PAY_ON_PICKUP'] as const)(
+    'rejects %s with a readable 400 and pushes nothing (no payment gateway / delivery-only)',
+    async (paymentMethod) => {
+      const shop = await createApprovedShop({ latitude: 19.076, longitude: 72.8777, serviceRadiusKm: 30 })
+      const customer = await registerVerifiedCustomer()
+      pushMock.mockClear()
+
+      const response = await request(app)
+        .post('/api/orders')
+        .set('Authorization', `Bearer ${customer.accessToken}`)
+        .send({
+          shopId: shop.shopId,
+          customerName: 'Payment Test Customer',
+          customerPhone: '9998887777',
+          deliveryAddressLine1: '12 Payment Lane',
+          city: 'Test City',
+          pincode: '400001',
+          paymentMethod,
+          items: [{ productId: `payment-product-${paymentMethod}`, quantity: 1 }],
+        })
+
+      expect(response.status).toBe(400)
+      expect(response.body.message).toMatch(/cash on delivery/i)
+      expect(pushMock).not.toHaveBeenCalled()
+    },
+  )
+
+  // ONLINE PAYMENT DISABLED 2026-09-26 (owner): only COD can be placed now — see the 400 test below.
+  it.each(['COD'] as const)(
     'pushes a payment block matching the created order exactly (%s)',
     async (paymentMethod) => {
       const shop = await createApprovedShop({

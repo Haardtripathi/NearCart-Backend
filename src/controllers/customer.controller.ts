@@ -8,6 +8,7 @@ import {
   listCustomerAddresses,
   listCustomerOrders,
   registerCustomerDeviceToken,
+  unregisterCustomerDeviceToken,
   updateCustomerAddress,
   updateCustomerProfile,
 } from '../services/customer.service'
@@ -149,6 +150,21 @@ async function registerCustomerDeviceTokenHandler(
   }
 }
 
+async function unregisterCustomerDeviceTokenHandler(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const payload = registerDeviceTokenSchema.pick({ expoPushToken: true }).parse(request.body)
+    const result = await unregisterCustomerDeviceToken(request.auth!.userId, payload.expoPushToken)
+
+    response.status(200).json(result)
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function listFavoriteShopsHandler(
   request: Request,
   response: Response,
@@ -215,6 +231,7 @@ export {
   listFavoriteShopIdsHandler,
   listFavoriteShopsHandler,
   registerCustomerDeviceTokenHandler,
+  unregisterCustomerDeviceTokenHandler,
   removeFavoriteShopHandler,
   updateCustomerAddressHandler,
   updateCustomerProfileHandler,

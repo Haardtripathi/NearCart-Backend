@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { INDIAN_MOBILE_MESSAGE, normalizeIndianMobile } from '../utils/phone'
+
 const optionalTrimmedString = z
   .string()
   .trim()
@@ -33,7 +35,6 @@ const optionalLongitude = z.number().finite().min(-180).max(180).optional().null
 // unbounded-storage/rendering-abuse vector, not constraining legitimate input.
 const MAX_NAME_LENGTH = 150
 const MAX_LABEL_LENGTH = 60
-const MAX_PHONE_LENGTH = 20
 const MAX_ADDRESS_LINE_LENGTH = 200
 const MAX_CITY_AREA_LENGTH = 100
 const MAX_PINCODE_LENGTH = 20
@@ -61,7 +62,11 @@ const updateCustomerProfileSchema = z
 const createAddressSchema = z.object({
   label: z.string().trim().min(1, 'Address label is required').max(MAX_LABEL_LENGTH),
   fullName: z.string().trim().min(2, 'Full name is required').max(MAX_NAME_LENGTH),
-  phone: z.string().trim().min(6, 'Phone number is required').max(MAX_PHONE_LENGTH),
+  phone: z
+      .string()
+      .trim()
+      .refine((value) => normalizeIndianMobile(value) !== null, INDIAN_MOBILE_MESSAGE)
+      .transform((value) => normalizeIndianMobile(value) as string),
   line1: z.string().trim().min(1, 'Address line 1 is required').max(MAX_ADDRESS_LINE_LENGTH),
   line2: optionalLine2,
   city: z.string().trim().min(1, 'City is required').max(MAX_CITY_AREA_LENGTH),

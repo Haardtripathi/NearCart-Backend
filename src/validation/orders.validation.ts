@@ -1,4 +1,6 @@
 import { z } from 'zod'
+
+import { INDIAN_MOBILE_MESSAGE, normalizeIndianMobile } from '../utils/phone'
 import { basketShopIdsSchema, cartValidationItemSchema, deliverySpeedSchema } from './public.validation'
 
 // Adversarial sweep bug fix: none of the free-text fields below had an upper bound — same
@@ -15,7 +17,11 @@ const checkoutPayloadSchema = z.object({
   shopId: z.string().trim().min(1, 'Shop identifier is required').max(MAX_ID_LENGTH),
   addressId: z.string().trim().max(MAX_ID_LENGTH).optional().or(z.literal('')),
   customerName: z.string().trim().min(1, 'Customer name is required').max(MAX_SHORT_TEXT_LENGTH),
-  customerPhone: z.string().trim().min(1, 'Phone is required').max(MAX_SHORT_TEXT_LENGTH),
+  customerPhone: z
+      .string()
+      .trim()
+      .refine((value) => normalizeIndianMobile(value) !== null, INDIAN_MOBILE_MESSAGE)
+      .transform((value) => normalizeIndianMobile(value) as string),
   customerEmail: z
     .string()
     .trim()
@@ -35,6 +41,8 @@ const checkoutPayloadSchema = z.object({
   latitude: z.number().min(-90).max(90).optional().nullable(),
   longitude: z.number().min(-180).max(180).optional().nullable(),
   notes: z.string().trim().max(MAX_NOTES_LENGTH).optional().default(''),
+  // ONLINE PAYMENT DISABLED 2026-09-26 (owner): still parsed so old builds get a readable message
+  // from createOrder() (orders.service.ts) rather than a generic 400 — only COD is accepted there.
   paymentMethod: z.enum(['COD', 'ONLINE', 'PAY_ON_PICKUP']),
   // Round-2 promo/coupon feature — optional. Resolved and re-validated server-side against the
   // authoritative checkout subtotal inside orders.service.ts's createOrder(); never trusted for

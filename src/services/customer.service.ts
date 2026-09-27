@@ -441,11 +441,24 @@ async function listCustomerOrders(
   }
 }
 
+/** Logout: stop sending this customer's notifications to this phone. Idempotent. */
+async function unregisterCustomerDeviceToken(userId: string, expoPushToken: string) {
+  const { count } = await prisma.deviceToken.deleteMany({ where: { ownerId: userId, expoPushToken } })
+  return { item: { removed: count }, meta: buildMeta() }
+}
+
 async function registerCustomerDeviceToken(
   userId: string,
   payload: RegisterDeviceTokenInput,
 ) {
   await assertCustomerAccount(userId)
+
+  // A phone belongs to whoever is signed in on it now. Without this, logging into a second
+  // account on the same phone left the first account's row in place, so the phone kept getting
+  // the previous customer's order notifications (found in review 2026-09-26).
+  await prisma.deviceToken.deleteMany({
+    where: { expoPushToken: payload.expoPushToken, ownerType: 'CUSTOMER', ownerId: { not: userId } },
+  })
 
   const deviceToken = await prisma.deviceToken.upsert({
     where: {
@@ -484,6 +497,7 @@ export {
   listCustomerAddresses,
   listCustomerOrders,
   registerCustomerDeviceToken,
+  unregisterCustomerDeviceToken,
   updateCustomerAddress,
   updateCustomerProfile,
 }

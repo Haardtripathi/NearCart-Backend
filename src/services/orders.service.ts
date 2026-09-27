@@ -359,6 +359,15 @@ async function createOrder(
   payload: CheckoutPayloadInput,
   options: CreateOrderOptions,
 ) {
+  // ONLINE PAYMENT DISABLED 2026-09-26 (owner): no payment gateway exists, so an ONLINE order was
+  // created with nothing collected and stayed unpaid; PAY_ON_PICKUP made no sense for
+  // delivery-only orders. Old app builds still offer both — tell them plainly. Remove to undo.
+  if (payload.paymentMethod !== 'COD') {
+    throw createHttpError(400, 'Only cash on delivery is available right now. Please choose Cash on delivery.', {
+      code: 'PAYMENT_METHOD_UNAVAILABLE',
+    })
+  }
+
   const lockAcquired = await kvSetNx(
     checkoutLockKey(options.customerUserId),
     '1',
@@ -593,7 +602,7 @@ async function createOrderLocked(
             inventoryVariantId: item.variantId ?? null,
             name: item.name ?? 'Catalog item',
             brand: item.brand?.name ?? null,
-            size: item.unitLabel ?? null,
+            size: item.packSize ?? null,
             unitLabel: item.unitLabel ?? null,
             image: item.image ?? null,
             price: item.price ?? 0,

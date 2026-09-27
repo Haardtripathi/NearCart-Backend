@@ -361,6 +361,33 @@ function mapCatalogItemForPublicApi(item: InventoryCatalogItem) {
   }
 }
 
+const GENERIC_UNIT_LABELS = new Set(['piece', 'pieces', 'pcs', 'pc', 'nos', 'unit', 'units', 'each', 'default'])
+
+/**
+ * The pack size a shopper recognises ("1 kg", "500 g") — the chosen variant's name — falling back
+ * to a meaningful unit label. Order lines used to store the raw unit ("Pieces"), so order detail
+ * read "Apple (Shimla) · Pieces" for a 1 kg pack (seen on-device 2026-09-26). Same rules as the
+ * mobile app's packSizeLabel(): a variant named after the product itself isn't a pack size.
+ */
+function resolvePackSize(product: InventoryCatalogItem, variantId: string | null): string | null {
+  const variant =
+    product.variants?.find((entry) => entry.id === variantId) ??
+    product.variants?.find((entry) => entry.isDefault) ??
+    product.variants?.[0]
+  const productName = product.name.trim().toLowerCase()
+  const candidates = [variant?.name, variant?.unitLabel, product.unitLabel]
+  return (
+    candidates
+      .map((value) => value?.trim() ?? '')
+      .find(
+        (value) =>
+          value !== '' &&
+          !GENERIC_UNIT_LABELS.has(value.toLowerCase()) &&
+          !value.toLowerCase().startsWith(productName),
+      ) ?? null
+  )
+}
+
 function mapAvailabilityItem(
   shop: Shop,
   item: InventoryAvailabilityResponse['items'][number],
@@ -394,6 +421,7 @@ function mapAvailabilityItem(
     category: product.category,
     brand: product.brand,
     unitLabel: product.unitLabel,
+    packSize: resolvePackSize(product, item.variantId),
     requestedQuantity: inputItem.quantity,
     quantityAccepted: item.quantityAccepted,
     availableQty: item.availableQuantity,

@@ -10,6 +10,7 @@ import {
   listFavoriteShopIdsHandler,
   listFavoriteShopsHandler,
   registerCustomerDeviceTokenHandler,
+  unregisterCustomerDeviceTokenHandler,
   removeFavoriteShopHandler,
   updateCustomerAddressHandler,
   updateCustomerProfileHandler,
@@ -31,6 +32,7 @@ router.patch('/addresses/:id', updateCustomerAddressHandler)
 router.delete('/addresses/:id', deleteCustomerAddressHandler)
 router.get('/orders', listCustomerOrdersHandler)
 router.post('/device-token', registerCustomerDeviceTokenHandler)
+router.delete('/device-token', unregisterCustomerDeviceTokenHandler)
 router.get('/favorites/shops', listFavoriteShopsHandler)
 router.get('/favorites/shops/ids', listFavoriteShopIdsHandler)
 router.post('/favorites/shops/:shopId', addFavoriteShopHandler)
