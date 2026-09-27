@@ -91,6 +91,8 @@ const MAX_BASKET_SHOP_IDS = 25
 // database, dropping anything unknown/unmapped/out of radius) and charges this shop its allocated
 // share — the ids are a hint about what the basket contains, never a claim about what anything
 // costs. See `resolveBasketDeliveryAllocation`.
+const deliverySpeedSchema = z.enum(['STANDARD', 'SAVER']).optional()
+
 const basketShopIdsSchema = z
   .array(z.string().trim().min(1).max(MAX_ID_LENGTH))
   .max(MAX_BASKET_SHOP_IDS)
@@ -135,6 +137,8 @@ const publicCartValidationSchema = z.object({
   // Multi-shop basket: lets the cart preview show the same cluster-aware delivery fee the order
   // will actually be created with, instead of a full independent fee the customer never pays.
   basketShopIds: basketShopIdsSchema,
+  // Saver delivery: price the preview with the Saver discount. Omitted = STANDARD.
+  deliverySpeed: deliverySpeedSchema,
 })
 
 type DeliveryQuoteInput = z.infer<typeof deliveryQuoteSchema>
@@ -149,6 +153,7 @@ type PublicTrendingQueryInput = z.infer<typeof publicTrendingQuerySchema>
 
 export {
   basketShopIdsSchema,
+  deliverySpeedSchema,
   cartValidationItemSchema,
   deliveryQuoteSchema,
   publicCartValidationSchema,

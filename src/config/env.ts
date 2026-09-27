@@ -146,6 +146,13 @@ const env = {
   deliveryFeePerKm: parseInteger(process.env.DELIVERY_FEE_PER_KM, 8),
   deliveryFeeMin: parseInteger(process.env.DELIVERY_FEE_MIN, 20),
   deliveryFeeMax: parseInteger(process.env.DELIVERY_FEE_MAX, 150),
+  // "Saver delivery" (2026-09-26, owner): the customer accepts a possibly shared, ~10 min slower
+  // delivery for SAVER_DISCOUNT_PERCENT off the delivery fee — at least SAVER_MIN_DISCOUNT, but
+  // never taking the fee below SAVER_MIN_FEE. NearCart-Inventory only stacks different customers'
+  // orders on one driver when they chose Saver.
+  saverDiscountPercent: parseInteger(process.env.SAVER_DISCOUNT_PERCENT, 20),
+  saverMinDiscount: parseInteger(process.env.SAVER_MIN_DISCOUNT, 5),
+  saverMinFee: parseInteger(process.env.SAVER_MIN_FEE, 10),
   // Cluster-aware multi-shop pricing (see `services/delivery-pricing.service.ts`). Two shops in
   // the same basket whose shop-to-shop distance is within `deliveryClusterRadiusKm` are charged
   // as ONE route instead of two full fees, plus `deliveryExtraPickupFee` per extra pickup for the

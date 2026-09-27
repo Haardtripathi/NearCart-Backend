@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { basketShopIdsSchema, cartValidationItemSchema } from './public.validation'
+import { basketShopIdsSchema, cartValidationItemSchema, deliverySpeedSchema } from './public.validation'
 
 // Adversarial sweep bug fix: none of the free-text fields below had an upper bound — same
 // live-confirmed unbounded-length gap as customer.validation.ts/shop-owner.validation.ts/
@@ -58,6 +58,15 @@ const checkoutPayloadSchema = z.object({
   // shop identifiers, not an amount, and every one of them is re-loaded and re-validated
   // server-side. Omitted = today's behaviour, a full independent fee for this shop alone.
   basketShopIds: basketShopIdsSchema,
+  // Delivery batching (2026-09-26). `deliverySpeed` SAVER = cheaper, possibly shared delivery.
+  // `checkoutGroupId` = a client-generated id sent identically with every shop's POST /orders of
+  // one checkout; optional — the server derives one for older clients (see resolveCheckoutGroupId).
+  deliverySpeed: deliverySpeedSchema,
+  checkoutGroupId: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z0-9_-]{8,64}$/)
+    .optional(),
   // `expectedPrice`/`expectedMrp` are optional and only used, when present, to detect a price
   // change between whenever the client last saw this item's price and the moment checkout is
   // actually submitted — see `getAuthoritativeCheckoutSnapshot`/`createOrderLocked` in

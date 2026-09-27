@@ -236,6 +236,26 @@ describe('computeBasketDeliveryPricing', () => {
     expectStructurallySound(pricing)
   })
 
+  it('splits a chain when part of it is cheaper as its own trip than dragging it along (2026-09-26)', () => {
+    // A 0.7 km south of the customer, B 0.7 km north, C 2.1 km north: A–B and B–C are within the
+    // radius, A–C is not. With a steep per-km rate, one C→B→A→drop trip (3.5 km) costs more than
+    // C→B→drop (2.1 km) plus A on its own — the old all-or-nothing rule could not see that.
+    const originalPerKm = env.deliveryFeePerKm
+    env.deliveryFeePerKm = 20
+    try {
+      const pricing = priceBasket([shopAt('a', -0.7), shopAt('b', 0.7), shopAt('c', 2.1)])
+      const combined = pricing.clusters.filter((cluster) => cluster.combined)
+      expect(combined).toHaveLength(1)
+      expect([...combined[0].shopIds].sort()).toEqual(['b', 'c'])
+      expect(pricing.clusters.find((cluster) => cluster.shopIds.includes('a'))?.combined).toBe(false)
+      // Cheaper than one big trip would have been (20 + 20*3.5 + 2*extra pickup).
+      expect(pricing.total).toBeLessThan(env.deliveryFeeBase + 20 * 3.5 + 2 * env.deliveryExtraPickupFee)
+      expectStructurallySound(pricing)
+    } finally {
+      env.deliveryFeePerKm = originalPerKm
+    }
+  })
+
   it('falls back to independent pricing when clustering would somehow cost MORE', () => {
     // With this repo's default constants the combined route is provably never more expensive
     // (base 20 = min 20, so the floor never binds, and the cluster radius bounds the detour), so

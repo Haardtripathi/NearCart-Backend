@@ -13,17 +13,15 @@
  *                          fee = clamp(BASE + PER_KM * L + EXTRA_PICKUP*(k-1), MIN, MAX)
  *   basket total           Σ cluster fees (+ flat estimates for unmappable shops)
  *
- * Shops join the same cluster by SINGLE-LINK proximity: Sᵢ and Sⱼ are in one cluster when
- * d(Sᵢ, Sⱼ) <= DELIVERY_CLUSTER_RADIUS_KM. Single-link chaining (A–B close, B–C close, A–C far)
- * is safe here precisely because the fee is charged off the real route length L — a chain that
- * spreads out pays for the detour it creates, and the "never more than independent" guard below
- * catches any case where it still comes out worse.
+ * A trip may only group shops that are connected by proximity: Sᵢ and Sⱼ are linked when
+ * d(Sᵢ, Sⱼ) <= DELIVERY_CLUSTER_RADIUS_KM. Among every partition of the basket into such connected
+ * groups, the CHEAPEST total wins (2026-09-26) — so a chain A–B close, B–C close, A–C far is split
+ * {A,B} + {C} when that costs less than one long A→B→C trip, instead of all-or-nothing.
  *
- * ECONOMICS (deliberate, signed off by the owner): the sibling NearCart-Inventory backend pays
- * each driver off the SAME curve (`DRIVER_FARE_BASE`/`DRIVER_FARE_PER_KM`), and each shop's order
- * still gets its own driver — so a combined fee is a real, bounded subsidy the business absorbs,
- * not a margin optimisation. The cluster radius is what bounds it: shops more than
- * DELIVERY_CLUSTER_RADIUS_KM apart are two genuinely separate trips and pay two full fees.
+ * ECONOMICS: since 2026-09-26 NearCart-Inventory's dispatcher really does send a combined group
+ * with ONE driver (orders carry `combinedDelivery` + `checkoutGroupId` over the bridge) and pays
+ * that driver per trip on the same curve — so a combined fee is no longer a subsidy, it is what
+ * the trip costs. Shops more than DELIVERY_CLUSTER_RADIUS_KM from the rest are separate trips.
  *
  * No routing API is involved anywhere — straight-line haversine only, same as every other
  * distance in this codebase.
@@ -211,53 +209,6 @@ function bestRouteFor(
   return best
 }
 
-/** Single-link clustering by shop-to-shop proximity (union-find, radius `DELIVERY_CLUSTER_RADIUS_KM`). */
-function clusterShops(shops: PricingShopInput[]): PricingShopInput[][] {
-  const parent = shops.map((_, index) => index)
-
-  function find(index: number): number {
-    let root = index
-    while (parent[root] !== root) {
-      root = parent[root]
-    }
-    let cursor = index
-    while (parent[cursor] !== root) {
-      const next = parent[cursor]
-      parent[cursor] = root
-      cursor = next
-    }
-    return root
-  }
-
-  for (let i = 0; i < shops.length; i += 1) {
-    for (let j = i + 1; j < shops.length; j += 1) {
-      const gapKm = haversineDistanceKm(
-        shops[i].latitude as number,
-        shops[i].longitude as number,
-        shops[j].latitude as number,
-        shops[j].longitude as number,
-      )
-
-      if (gapKm <= env.deliveryClusterRadiusKm) {
-        parent[find(i)] = find(j)
-      }
-    }
-  }
-
-  const groups = new Map<number, PricingShopInput[]>()
-  shops.forEach((shop, index) => {
-    const root = find(index)
-    const group = groups.get(root)
-    if (group) {
-      group.push(shop)
-    } else {
-      groups.set(root, [shop])
-    }
-  })
-
-  return [...groups.values()]
-}
-
 /**
  * Splits one cluster's fee back across its shops, because each shop is a separate `Order` row
  * whose `deliveryFee` must add up to exactly what the customer was shown.
@@ -423,12 +374,9 @@ function computeBasketDeliveryPricing(input: BasketPricingInput): BasketDelivery
     })
   }
 
-  clusterShops(clusterable).forEach((group) => {
-    if (group.length === 1) {
-      pushSingleShopCluster(group[0])
-      return
-    }
-
+  // Price one candidate group as a single trip. Null = the trip is not cheaper than separate
+  // deliveries (see THE GUARD below), so the group should be split.
+  function evaluateCombined(group: PricingShopInput[]) {
     const route = bestRouteFor(group, dropLatitude as number, dropLongitude as number)
     const independentSum = group.reduce((sum, shop) => sum + independentFeeOf(shop.id), 0)
 
@@ -436,13 +384,9 @@ function computeBasketDeliveryPricing(input: BasketPricingInput): BasketDelivery
     // clamped at DELIVERY_FEE_MIN, two shops that are each a stone's throw from the customer but
     // ~1.4 km from each other genuinely cost MORE as one route (their inter-shop hop plus the
     // extra-pickup fee) than as two floor-priced trips. Clustering must only ever reduce the
-    // bill, so in that case the cluster is abandoned and each shop is priced on its own.
+    // bill, so in that case the group is not combined.
     if (route.fee >= independentSum) {
-      group
-        .slice()
-        .sort((a, b) => (a.id < b.id ? -1 : 1))
-        .forEach(pushSingleShopCluster)
-      return
+      return null
     }
 
     const allocation = allocateClusterFee(
@@ -453,8 +397,88 @@ function computeBasketDeliveryPricing(input: BasketPricingInput): BasketDelivery
         cap: independentFeeOf(shop.id),
       })),
     )
-
     const allocatedTotal = group.reduce((sum, shop) => sum + (allocation.get(shop.id) ?? 0), 0)
+    return { route, allocation, allocatedTotal }
+  }
+
+  // Choose the cheapest way to split the basket into trips (2026-09-26). The old rule combined a
+  // whole single-link chain or nothing: A–B close and B–C close but A–C far either rode as one
+  // long A→B→C trip or as three. Now every partition into proximity-connected groups is priced
+  // (≤ 52 partitions for MAX_CLUSTERED_SHOPS = 5) and the cheapest wins — so {A,B} + {C} is
+  // chosen when it is cheaper. Both old outcomes are still candidates, so this can only lower the
+  // bill. Ties go to fewer trips, then to enumeration order (deterministic: shops are id-sorted).
+  const isLinked = (a: PricingShopInput, b: PricingShopInput) =>
+    haversineDistanceKm(a.latitude as number, a.longitude as number, b.latitude as number, b.longitude as number) <=
+    env.deliveryClusterRadiusKm
+
+  function isConnected(group: PricingShopInput[]): boolean {
+    if (group.length <= 1) return true
+    const seen = new Set<number>([0])
+    const queue = [0]
+    while (queue.length > 0) {
+      const current = queue.shift() as number
+      group.forEach((shop, index) => {
+        if (!seen.has(index) && isLinked(group[current], shop)) {
+          seen.add(index)
+          queue.push(index)
+        }
+      })
+    }
+    return seen.size === group.length
+  }
+
+  const blockCost = new Map<string, { cost: number; combined: ReturnType<typeof evaluateCombined> }>()
+  function costOf(group: PricingShopInput[]) {
+    const key = group.map((shop) => shop.id).join('|')
+    const cached = blockCost.get(key)
+    if (cached) return cached
+    const independentSum = group.reduce((sum, shop) => sum + independentFeeOf(shop.id), 0)
+    const combined = group.length > 1 ? evaluateCombined(group) : null
+    const result = { cost: combined ? combined.allocatedTotal : independentSum, combined }
+    blockCost.set(key, result)
+    return result
+  }
+
+  let bestPartition: PricingShopInput[][] = clusterable.map((shop) => [shop])
+  let bestCost = Number.POSITIVE_INFINITY
+  let bestTrips = Number.POSITIVE_INFINITY
+
+  function explore(index: number, blocks: PricingShopInput[][]) {
+    if (index === clusterable.length) {
+      if (!blocks.every(isConnected)) return
+      const cost = blocks.reduce((sum, block) => sum + costOf(block).cost, 0)
+      const trips = blocks.reduce((sum, block) => sum + (costOf(block).combined ? 1 : block.length), 0)
+      if (cost < bestCost || (cost === bestCost && trips < bestTrips)) {
+        bestCost = cost
+        bestTrips = trips
+        bestPartition = blocks.map((block) => [...block])
+      }
+      return
+    }
+    const shop = clusterable[index]
+    blocks.forEach((block) => {
+      block.push(shop)
+      explore(index + 1, blocks)
+      block.pop()
+    })
+    blocks.push([shop])
+    explore(index + 1, blocks)
+    blocks.pop()
+  }
+  explore(0, [])
+
+  bestPartition.forEach((group) => {
+    const combined = group.length > 1 ? costOf(group).combined : null
+
+    if (!combined) {
+      group
+        .slice()
+        .sort((a, b) => (a.id < b.id ? -1 : 1))
+        .forEach(pushSingleShopCluster)
+      return
+    }
+
+    const { route, allocation, allocatedTotal } = combined
     const clusterIndex = clusters.length
 
     clusters.push({

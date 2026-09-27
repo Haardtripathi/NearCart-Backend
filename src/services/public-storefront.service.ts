@@ -406,6 +406,14 @@ function mapAvailabilityItem(
   }
 }
 
+/** Saver's discount on one shop's delivery fee: SAVER_DISCOUNT_PERCENT, at least
+ *  SAVER_MIN_DISCOUNT, never taking the fee below SAVER_MIN_FEE. */
+function computeSaverDiscount(deliveryFee: number): number {
+  if (deliveryFee <= 0) return 0
+  const wanted = Math.max(env.saverMinDiscount, Math.round((deliveryFee * env.saverDiscountPercent) / 100))
+  return Math.max(0, Math.min(wanted, deliveryFee - env.saverMinFee))
+}
+
 async function buildValidatedCartSnapshot(
   payload: PublicCartValidationInput,
 ) {
@@ -523,6 +531,22 @@ async function buildValidatedCartSnapshot(
     }
   }
 
+  // Saver delivery (2026-09-26): only for a measured, distance-based delivery — a shop with no
+  // coordinates can't be routed, so it can't be batched either. `saverDiscount` is what the Saver
+  // option takes (or would take) off this shop's fee; applied only when the customer chose it.
+  const saverAvailable =
+    shop.deliveryEnabled &&
+    shop.latitude != null &&
+    shop.longitude != null &&
+    payload.latitude != null &&
+    payload.longitude != null
+  const saverDiscount = saverAvailable ? computeSaverDiscount(deliveryFee) : 0
+  const deliverySpeed: 'STANDARD' | 'SAVER' =
+    payload.deliverySpeed === 'SAVER' && saverAvailable ? 'SAVER' : 'STANDARD'
+  if (deliverySpeed === 'SAVER') {
+    deliveryFee -= saverDiscount
+  }
+
   // Weather is only worth checking for a delivery that's actually happening (deliveryEnabled)
   // and only resolvable when the shop has real coordinates — otherwise there's nothing to charge
   // against, same fail-safe posture as `getWeatherImpact`'s own failure paths (0 surcharge,
@@ -566,6 +590,10 @@ async function buildValidatedCartSnapshot(
             independentFee: basketAllocation.independentFee,
           }
         : null,
+      deliverySpeed,
+      saverAvailable,
+      // Applied discount when deliverySpeed is SAVER, else what choosing Saver would save.
+      saverDiscount,
       weatherSurchargeFee,
       weatherCondition,
       totalAmount,
@@ -1376,6 +1404,7 @@ async function getAuthoritativeCheckoutSnapshot(payload: {
   // same cluster-aware share the cart preview quoted, instead of a full independent fee. The
   // server re-derives the clustering from these ids itself; see `resolveBasketDeliveryAllocation`.
   basketShopIds?: string[] | null
+  deliverySpeed?: 'STANDARD' | 'SAVER' | null
 }) {
   const snapshot = await buildValidatedCartSnapshot({
     shopId: payload.shopId,
@@ -1383,6 +1412,7 @@ async function getAuthoritativeCheckoutSnapshot(payload: {
     latitude: payload.latitude,
     longitude: payload.longitude,
     basketShopIds: payload.basketShopIds ?? undefined,
+    deliverySpeed: payload.deliverySpeed ?? undefined,
     items: payload.items.map((item) => ({
       productId: item.productId,
       variantId: item.variantId ?? undefined,

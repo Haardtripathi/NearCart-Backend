@@ -421,6 +421,13 @@ interface PushSalesOrderInput {
   // delivery fee), and had no idea whether the order was prepaid. All amounts are whole rupees —
   // the same unit as `items[].unitPrice` and every `Int` money column on `Order`.
   payment?: PushSalesOrderPayment
+  // Delivery batching (2026-09-26) — see NearCart-Inventory's modules/dispatch. Older Inventory
+  // builds ignore unknown body keys, so this is safe to send before that side is deployed.
+  delivery?: {
+    checkoutGroupId: string | null
+    combinedDelivery: boolean
+    deliverySpeed: 'STANDARD' | 'SAVER'
+  }
 }
 
 interface PushSalesOrderPayment {
@@ -560,6 +567,7 @@ async function pushSalesOrderToInventory(
         items: input.items,
         notes: input.notes ?? undefined,
         payment: input.payment ?? undefined,
+        delivery: input.delivery ?? undefined,
       },
     },
   )

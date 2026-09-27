@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import type { OrderStatus, Shop, UserRole } from '@prisma/client'
 
@@ -379,6 +380,49 @@ async function createOrder(
   }
 }
 
+const CHECKOUT_GROUP_WINDOW_MS = 15 * 60 * 1000
+
+/**
+ * The id tying together the per-shop orders of ONE checkout (each shop is its own POST /orders).
+ * New clients generate one and send it with every shop's call. For older clients it is derived:
+ * this customer's most recent grouped order, placed in the last 15 minutes to the same drop point,
+ * from a shop in this same basket, lends its id; otherwise a fresh one is minted. Runs under the
+ * per-customer checkout lock, so a basket's calls are sequential and can't race each other.
+ * Null for a single-shop checkout — there is nothing to group.
+ */
+async function resolveCheckoutGroupId(input: {
+  customerUserId: string
+  clientGroupId: string | null
+  basketShopIds: string[] | null
+  latitude: number | null
+  longitude: number | null
+  placedAt: Date
+}): Promise<string | null> {
+  const basket = [...new Set((input.basketShopIds ?? []).map((id) => id.trim()).filter(Boolean))]
+  if (basket.length < 2) {
+    return null
+  }
+  if (input.clientGroupId) {
+    // Namespaced per customer so one customer can never join another's group by reusing an id.
+    return `${input.customerUserId.slice(-8)}-${input.clientGroupId}`.slice(0, 80)
+  }
+
+  const recent = await prisma.order.findFirst({
+    where: {
+      customerUserId: input.customerUserId,
+      checkoutGroupId: { not: null },
+      placedAt: { gte: new Date(input.placedAt.getTime() - CHECKOUT_GROUP_WINDOW_MS) },
+      OR: [{ shopRecordId: { in: basket } }, { shopId: { in: basket } }],
+      latitude: input.latitude,
+      longitude: input.longitude,
+    },
+    orderBy: { placedAt: 'desc' },
+    select: { checkoutGroupId: true },
+  })
+
+  return recent?.checkoutGroupId ?? `${input.customerUserId.slice(-8)}-${randomUUID()}`
+}
+
 async function createOrderLocked(
   payload: CheckoutPayloadInput,
   options: CreateOrderOptions,
@@ -418,8 +462,18 @@ async function createOrderLocked(
     // still makes the same ride (see `applyPartialFulfilmentToOrder`, which recomputes the total
     // from the stored `deliveryFee` rather than re-deriving it).
     basketShopIds: payload.basketShopIds ?? null,
+    deliverySpeed: payload.deliverySpeed ?? null,
   })
   const { shop } = checkoutSnapshot
+
+  const checkoutGroupId = await resolveCheckoutGroupId({
+    customerUserId: options.customerUserId,
+    clientGroupId: payload.checkoutGroupId ?? null,
+    basketShopIds: payload.basketShopIds ?? null,
+    latitude: effectiveLatitude,
+    longitude: effectiveLongitude,
+    placedAt,
+  })
 
   assertShopIsOpenToday(shop)
 
@@ -510,6 +564,13 @@ async function createOrderLocked(
         paymentMethod: payload.paymentMethod,
         subtotal: checkoutSnapshot.summary.subtotal,
         deliveryFee: checkoutSnapshot.summary.deliveryFee,
+        checkoutGroupId,
+        // One shared trip with other shops of this checkout — NearCart-Inventory keeps these on
+        // one driver and won't let a shop hand its part to its own driver.
+        combinedDelivery: checkoutGroupId != null && checkoutSnapshot.summary.deliveryCluster != null,
+        deliverySpeed: checkoutSnapshot.summary.deliverySpeed,
+        saverDiscount:
+          checkoutSnapshot.summary.deliverySpeed === 'SAVER' ? checkoutSnapshot.summary.saverDiscount : 0,
         weatherSurchargeFee: checkoutSnapshot.summary.weatherSurchargeFee,
         weatherCondition: checkoutSnapshot.summary.weatherCondition,
         platformFee: 0,
@@ -700,6 +761,11 @@ async function syncOrderToInventoryBridge(
       })),
       notes: createdOrder.notes ?? undefined,
       payment: buildInventoryPaymentPayload(createdOrder, loyaltyDiscount),
+      delivery: {
+        checkoutGroupId: createdOrder.checkoutGroupId,
+        combinedDelivery: createdOrder.combinedDelivery,
+        deliverySpeed: createdOrder.deliverySpeed,
+      },
     })
 
     return await prisma.order.update({
