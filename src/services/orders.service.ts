@@ -896,7 +896,9 @@ async function reconcileFailedInventorySyncs(): Promise<{
       where: {
         inventorySyncStatus: 'FAILED',
         status: 'CANCELLED',
-        inventorySalesOrderId: { not: null },
+        // No `inventorySalesOrderId: { not: null }` filter any more: a checkout push that FAILED
+        // here can still have created the SalesOrder (see `cancelOrder`), and those are exactly
+        // the orders whose cancel most needs retrying. A 404 below settles the rest.
       },
       include: { items: true, shop: true },
     })
@@ -930,6 +932,22 @@ async function reconcileFailedInventorySyncs(): Promise<{
 
       cancelled += 1
     } catch (error) {
+      if ((error as { status?: number }).status === 404 && !order.inventorySalesOrderId) {
+        // The checkout push never landed — there is nothing on the shop's side to cancel.
+        await prisma.order
+          .update({
+            where: { id: order.id },
+            data: {
+              inventorySyncStatus: 'NOT_APPLICABLE',
+              inventorySyncError: 'Cancelled before the order reached the shop.',
+              inventoryLastSyncedAt: new Date(),
+            },
+          })
+          .catch(() => undefined)
+        cancelled += 1
+        continue
+      }
+
       // A 409 here (already terminal on the Inventory side — e.g. staff separately delivered it
       // before the cancel landed) is a legitimate permanent desync, not a transient failure, but
       // it will still be retried on the next tick regardless of cause. That's an acceptable
@@ -1279,8 +1297,24 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment } =
+  const { order: polledOrder, partialFulfilment } =
     await refreshOrderStatusFromInventory(order)
+  // Self-heal: if the customer's approval of a reduced order landed on the shop's side but this
+  // app never applied it (lost response, failed local write, dropped webhook), the poll is where
+  // that is noticed. A no-op once applied. Never allowed to fail the order view.
+  let refreshedOrder = polledOrder
+
+  if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
+    try {
+      refreshedOrder = (await settleAcceptedPartialFulfilmentLocally(polledOrder, partialFulfilment)).order
+    } catch (error) {
+      console.warn(
+        `[NearKart] Could not settle the accepted partial fulfilment for order ${polledOrder.orderNumber}:`,
+        error instanceof Error ? error.message : error,
+      )
+    }
+  }
+
   const tracking = await buildOrderTracking(refreshedOrder)
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(refreshedOrder.id)
 
@@ -1297,11 +1331,10 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
  * through this endpoint, and any other status (including an
  * already-terminal one) is a 409.
  *
- * On success: flips the local status to `CANCELLED`, then — only if the
- * order was actually bridged into Inventory (`inventorySyncStatus ===
- * 'SYNCED'` and it has an `inventorySalesOrderId`; a `FAILED`/
- * `NOT_APPLICABLE` sync means there's nothing to cancel on that side) —
- * calls `cancelSalesOrderInInventory`. That bridge call's failure is
+ * On success: calls `cancelSalesOrderInInventory` for any order that may
+ * have reached Inventory (including a FAILED push — see the note in the
+ * body), then flips the local status to `CANCELLED`. A 409 from the bridge
+ * is surfaced to the customer; any other bridge failure is
  * logged and reflected back onto `inventorySyncStatus`/`inventorySyncError`
  * (mirroring `syncOrderToInventoryBridge`'s convention) so the desync is
  * visible in the order-detail response and in logs, but it never blocks
@@ -1333,6 +1366,16 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
   // is safe to call unconditionally here.
   const { order: reconciledOrder } = await refreshOrderStatusFromInventory(order)
 
+  const reason: Record<string, string> = {
+    CANCELLED: 'it has already been cancelled.',
+    REJECTED: 'the shop has already rejected it.',
+    DELIVERED: 'it has already been delivered.',
+    ACCEPTED: 'it has already been accepted by the shop.',
+    PREPARING: 'the shop has already started preparing it.',
+    READY_FOR_PICKUP: 'it is already ready for pickup.',
+    OUT_FOR_DELIVERY: 'it has already been picked up for delivery.',
+  }
+
   if (reconciledOrder.status !== 'PENDING_CONFIRMATION') {
     // The old message hardcoded "it has already been accepted by the shop" for every non-
     // cancellable status, including CANCELLED/REJECTED/DELIVERED/OUT_FOR_DELIVERY — actively
@@ -1342,15 +1385,6 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
     // `PENDING_CONFIRMATION`) is covered explicitly; the fallback still derives a message from
     // the order's actual current status rather than a fixed phrase, so any future enum value
     // added here degrades gracefully instead of silently going back to a wrong hardcoded string.
-    const reason: Record<string, string> = {
-      CANCELLED: 'it has already been cancelled.',
-      REJECTED: 'the shop has already rejected it.',
-      DELIVERED: 'it has already been delivered.',
-      ACCEPTED: 'it has already been accepted by the shop.',
-      PREPARING: 'the shop has already started preparing it.',
-      READY_FOR_PICKUP: 'it is already ready for pickup.',
-      OUT_FOR_DELIVERY: 'it has already been picked up for delivery.',
-    }
 
     throw createHttpError(
       409,
@@ -1363,52 +1397,87 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
 
   const beforeSnapshot = { status: reconciledOrder.status }
 
-  let finalOrder = await prisma.order.update({
-    where: { id: reconciledOrder.id },
-    data: { status: 'CANCELLED' },
-    include: { items: true, shop: true, review: true },
-  })
+  // Bug fixed 2026-12-09: the Inventory-side cancel used to run only for orders whose checkout
+  // push had come back SYNCED. A push that FAILED from this side's point of view can still have
+  // created the SalesOrder (the 8s client timeout fires while Inventory is mid-write — and
+  // Inventory dedupes on externalOrderId, which is exactly why the retry sweep is safe). A
+  // customer who cancelled such an order got "cancelled" here while the shop's SalesOrder stayed
+  // PENDING; the shop could confirm it and a driver could deliver it, and since the retry sweep
+  // only re-pushes PENDING_CONFIRMATION orders and only re-cancels ones with a known
+  // `inventorySalesOrderId`, nothing ever closed it. Now every linked, possibly-bridged order is
+  // cancelled by externalOrderId; a 404 simply means the push never landed.
+  //
+  // The bridge goes FIRST so that a 409 (the shop rejected it / it was auto-cancelled at the same
+  // instant) is shown to the customer as what really happened rather than overwritten with
+  // CANCELLED. A bridge-initiated cancel is never echoed back as a webhook (see Inventory's
+  // cancelSalesOrder), so no "the shop cancelled your order" push can race this.
+  const mayHaveSalesOrder =
+    Boolean(reconciledOrder.shop?.inventoryOrganizationId) &&
+    (Boolean(reconciledOrder.inventorySalesOrderId) ||
+      reconciledOrder.inventorySyncStatus === 'SYNCED' ||
+      reconciledOrder.inventorySyncStatus === 'FAILED' ||
+      reconciledOrder.inventorySyncStatus === 'PENDING')
 
-  const shouldCancelInInventory =
-    reconciledOrder.inventorySyncStatus === 'SYNCED' &&
-    Boolean(reconciledOrder.inventorySalesOrderId) &&
-    Boolean(reconciledOrder.shop?.inventoryOrganizationId)
+  let syncUpdate: Prisma.OrderUpdateInput = {}
 
-  if (shouldCancelInInventory) {
+  if (mayHaveSalesOrder) {
     try {
       await cancelSalesOrderInInventory({
         organizationId: reconciledOrder.shop!.inventoryOrganizationId!,
         externalOrderId: reconciledOrder.id,
       })
 
-      finalOrder = await prisma.order.update({
-        where: { id: reconciledOrder.id },
-        data: {
-          inventorySyncStatus: 'SYNCED',
-          inventorySyncError: null,
-          inventoryLastSyncedAt: new Date(),
-        },
-        include: { items: true, shop: true, review: true },
-      })
+      syncUpdate = {
+        inventorySyncStatus: 'SYNCED',
+        inventorySyncError: null,
+        inventoryLastSyncedAt: new Date(),
+      }
     } catch (error) {
+      const status = (error as { status?: number }).status
       const message = error instanceof Error ? error.message : 'Unknown error'
 
-      console.error(
-        `[NearKart] Order ${reconciledOrder.orderNumber} was cancelled locally, but cancelling the linked SalesOrder in the inventory bridge failed (now desynced — the shop's Inventory dashboard will not reflect this cancellation until reconciled):`,
-        message,
-      )
+      if (status === 409) {
+        // The shop's side already closed this order. Pull its real status and tell the customer.
+        const { order: latest } = await refreshOrderStatusFromInventory(reconciledOrder)
 
-      finalOrder = await prisma.order.update({
-        where: { id: reconciledOrder.id },
-        data: {
+        throw createHttpError(
+          409,
+          latest.status === 'PENDING_CONFIRMATION'
+            ? 'The shop has just updated this order, so it could not be cancelled. Please refresh and check its status.'
+            : `Order can no longer be cancelled — ${
+                reason[latest.status] ??
+                `it is already ${latest.status.replace(/_/g, ' ').toLowerCase()}.`
+              }`,
+        )
+      }
+
+      if (status === 404 && !reconciledOrder.inventorySalesOrderId) {
+        // The checkout push never reached the shop — there is nothing over there to cancel.
+        syncUpdate = {
+          inventorySyncStatus: 'NOT_APPLICABLE',
+          inventorySyncError: 'Cancelled before the order reached the shop.',
+          inventoryLastSyncedAt: new Date(),
+        }
+      } else {
+        console.error(
+          `[NearKart] Order ${reconciledOrder.orderNumber} was cancelled locally, but cancelling the linked SalesOrder in the inventory bridge failed (now desynced — the shop's Inventory dashboard will not reflect this cancellation until reconciled):`,
+          message,
+        )
+
+        syncUpdate = {
           inventorySyncStatus: 'FAILED',
           inventorySyncError: `Cancel was not reflected in inventory: ${message}`.slice(0, 500),
           inventoryLastSyncedAt: new Date(),
-        },
-        include: { items: true, shop: true, review: true },
-      })
+        }
+      }
     }
   }
+
+  const finalOrder = await prisma.order.update({
+    where: { id: reconciledOrder.id },
+    data: { status: 'CANCELLED', ...syncUpdate },
+    include: { items: true, shop: true, review: true },
+  })
 
   await writeAuditLog({
     actorId: accessContext.userId,
@@ -1614,6 +1683,17 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
       updateData.driverAssignedAt = new Date()
     }
 
+    // A DRIVER_UNASSIGNED that also carries a forward status (the order's READY webhook was
+    // missed, so READY arrives first on the unassign) used to land here and only move the status
+    // — the `else if` that clears the driver below never ran, leaving the customer looking at a
+    // driver who had just declined their order.
+    if (input.eventType === 'DRIVER_UNASSIGNED') {
+      updateData.driverName = null
+      updateData.driverPhone = null
+      updateData.driverVehicleType = null
+      updateData.driverAssignedAt = null
+    }
+
     await prisma.order.update({ where: { id: order.id }, data: updateData })
 
     // LOYALTY DISABLED 2026-09-26 (owner): delivered orders no longer earn points.
@@ -1649,6 +1729,33 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
         driverAssignedAt: null,
       },
     })
+  }
+
+  // CONFIRMED (after a revised order) and PARTIAL_ACCEPTED carry the accepted proposal so this
+  // side can settle its own line items/bill in the same beat — previously the payload was read
+  // only for push wording and discarded. Idempotent, and never allowed to fail the webhook.
+  const acceptedProposal = asUsablePartialFulfilment(input.partialFulfilment)
+
+  if (
+    (input.eventType === 'CONFIRMED' || input.eventType === 'PARTIAL_ACCEPTED') &&
+    acceptedProposal &&
+    isAcceptedPartialFulfilmentState(acceptedProposal.state)
+  ) {
+    try {
+      const fullOrder = await prisma.order.findUnique({
+        where: { id: order.id },
+        include: { items: true, shop: true, review: true },
+      })
+
+      if (fullOrder) {
+        await settleAcceptedPartialFulfilmentLocally(fullOrder, acceptedProposal)
+      }
+    } catch (error) {
+      console.warn(
+        `[NearKart] Could not settle the accepted partial fulfilment for order ${order.orderNumber} from a ${input.eventType} event:`,
+        error instanceof Error ? error.message : error,
+      )
+    }
   }
 
   // `customerUserId` is nullable (SetNull if the owning User is ever deleted) — there's no
@@ -1827,6 +1934,153 @@ async function recomputeDiscountsForReducedOrder(
   }
 }
 
+function isAcceptedPartialFulfilmentState(state: string): boolean {
+  return state === 'CUSTOMER_ACCEPTED' || state === 'ACCEPTED'
+}
+
+/**
+ * What applying a proposal to this order's CURRENT line items would change. Naturally
+ * idempotent: once applied, the removed lines are gone (nothing left to match) and the reduced
+ * lines already sit at `toQuantity`, so `needsApply` comes back false on a second pass.
+ */
+function planPartialFulfilmentForOrder(
+  order: OrderWithRelations,
+  proposal: InventoryPartialFulfilment,
+) {
+  const removedByItemId = matchProposalEntriesToOrderItems(order.items, proposal.removedItems ?? [])
+  const reducedByItemId = matchProposalEntriesToOrderItems(order.items, proposal.reducedItems ?? [])
+
+  const keptItems = order.items
+    .filter((item) => !removedByItemId.has(item.id))
+    .map((item) => {
+      const reduced = reducedByItemId.get(item.id)
+      const quantity = reduced ? reduced.toQuantity : item.quantity
+
+      return {
+        id: item.id,
+        quantity,
+        lineTotal: item.price * quantity,
+        changed: quantity !== item.quantity,
+      }
+    })
+
+  return {
+    removedItemIds: [...removedByItemId.keys()],
+    keptItems,
+    newSubtotal: keptItems.reduce((sum, item) => sum + item.lineTotal, 0),
+    needsApply: removedByItemId.size > 0 || keptItems.some((item) => item.changed),
+  }
+}
+
+/**
+ * Brings this app's copy of an order in line with a proposal the customer has accepted (state
+ * CUSTOMER_ACCEPTED, or ACCEPTED once the shop confirmed it): drops/reduces the lines and
+ * re-derives the bill. Safe to call any number of times — a second call finds nothing left to
+ * change and returns the order untouched. Called from the customer's own answer, from a replayed
+ * answer, from the CONFIRMED/PARTIAL_ACCEPTED webhooks (which carry the proposal precisely so this
+ * side can settle in the same beat) and from the order-detail poll, so a lost response on any one
+ * of those paths can no longer leave the customer's bill out of step with what the driver
+ * collects.
+ */
+async function settleAcceptedPartialFulfilmentLocally(
+  order: OrderWithRelations,
+  proposal: InventoryPartialFulfilment,
+): Promise<{ order: OrderWithRelations; adjustments: PartialFulfilmentDiscountAdjustment[] }> {
+  if (order.status === 'CANCELLED' || order.status === 'REJECTED') {
+    return { order, adjustments: [] }
+  }
+
+  const plan = planPartialFulfilmentForOrder(order, proposal)
+
+  if (!plan.needsApply) {
+    return { order, adjustments: [] }
+  }
+
+  const matchedCount =
+    plan.removedItemIds.length + plan.keptItems.filter((item) => item.changed).length
+  const proposedCount = (proposal.removedItems?.length ?? 0) + (proposal.reducedItems?.length ?? 0)
+
+  if (matchedCount < proposedCount) {
+    // Not fatal: the shop's copy of the order is authoritative for what actually gets packed.
+    // Loud in the logs because it means the two item lists have drifted and this order's local
+    // line items may not mirror what the customer receives.
+    console.warn(
+      `[NearKart] ${proposedCount - matchedCount} item(s) in the partial-fulfilment proposal for order ${order.orderNumber} could not be matched to a local OrderItem.`,
+    )
+  }
+
+  const revised = await recomputeDiscountsForReducedOrder(order, plan.newSubtotal)
+
+  const updatedOrder = await prisma.$transaction(async (transaction) => {
+    if (plan.removedItemIds.length > 0) {
+      await transaction.orderItem.deleteMany({ where: { id: { in: plan.removedItemIds } } })
+    }
+
+    for (const item of plan.keptItems) {
+      if (!item.changed) {
+        continue
+      }
+
+      await transaction.orderItem.update({
+        where: { id: item.id },
+        data: { quantity: item.quantity, lineTotal: item.lineTotal },
+      })
+    }
+
+    if (revised.couponDropped && order.couponCode) {
+      // Give the code back: the redemption never applied to anything in the end, so it must not
+      // count against the customer's per-user limit or the coupon's global usage cap.
+      await transaction.couponRedemption.deleteMany({ where: { orderId: order.id } })
+      await transaction.coupon.updateMany({
+        where: { code: order.couponCode, timesRedeemed: { gt: 0 } },
+        data: { timesRedeemed: { decrement: 1 } },
+      })
+    }
+
+    return transaction.order.update({
+      where: { id: order.id },
+      data: {
+        // Status deliberately UNCHANGED. The customer's approval hands the order back to the
+        // shop, which has to confirm it before any stock moves (a walk-in can take the promised
+        // stock while the customer is deciding). The real ACCEPTED arrives on the CONFIRMED
+        // webhook / poll once the shop commits.
+        //
+        // The line items and money ARE applied now: they are exactly what the customer agreed
+        // to. If the shop never confirms, the order is cancelled wholesale anyway.
+        subtotal: plan.newSubtotal,
+        discountAmount: revised.discountAmount,
+        couponCode: revised.couponCode,
+        totalAmount: revised.totalAmount,
+        inventorySyncStatus: 'SYNCED',
+        inventorySyncError: null,
+        inventoryLastSyncedAt: new Date(),
+      },
+      include: { items: true, shop: true, review: true },
+    })
+  })
+
+  return { order: updatedOrder, adjustments: revised.adjustments }
+}
+
+/** Shape check for the `partialFulfilment` a webhook carries (passed through unvalidated). */
+function asUsablePartialFulfilment(value: unknown): InventoryPartialFulfilment | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const candidate = value as Partial<InventoryPartialFulfilment>
+
+  if (
+    typeof candidate.state !== 'string' ||
+    !Array.isArray(candidate.removedItems) ||
+    !Array.isArray(candidate.reducedItems)
+  ) {
+    return null
+  }
+
+  return candidate as InventoryPartialFulfilment
+}
+
 /**
  * `POST /api/orders/:orderId/partial-response` — the customer approves or refuses the shop's
  * reduced order.
@@ -1881,6 +2135,49 @@ async function respondToPartialFulfilment(
   }
 
   if (proposal.state !== 'AWAITING_CUSTOMER') {
+    // Replay of an answer the shop's side ALREADY holds. Bug fixed 2026-12-09: this used to be a
+    // flat 409 — but the bridge call below is the step that commits, and it can succeed on the
+    // Inventory side while its response never makes it back here (the 8s client timeout, a
+    // dropped connection) or while the local write after it fails. The customer then saw an
+    // error, tapped again, got "You have already approved…", and this app's copy of the order
+    // kept the ORIGINAL lines and total forever while the shop and driver worked from the reduced
+    // ones. Inventory treats a repeat answer as a successful no-op; this side now does the same
+    // and settles its own copy to match instead of refusing.
+    if (input.accepted && isAcceptedPartialFulfilmentState(proposal.state)) {
+      const settled = await settleAcceptedPartialFulfilmentLocally(order, proposal)
+      const loyaltyRedemption = await getLoyaltyRedemptionForOrder(settled.order.id)
+
+      return {
+        ...mapOrder(settled.order),
+        loyaltyRedemption,
+        partialFulfilment: proposal,
+        discountAdjustments: settled.adjustments,
+      }
+    }
+
+    if (!input.accepted && proposal.state === 'DECLINED') {
+      const cancelled = order.status === 'PENDING_CONFIRMATION'
+        ? await prisma.order.update({
+            where: { id: order.id },
+            data: {
+              status: 'CANCELLED',
+              inventorySyncStatus: 'SYNCED',
+              inventorySyncError: null,
+              inventoryLastSyncedAt: new Date(),
+            },
+            include: { items: true, shop: true, review: true },
+          })
+        : order
+      const loyaltyRedemption = await getLoyaltyRedemptionForOrder(cancelled.id)
+
+      return {
+        ...mapOrder(cancelled),
+        loyaltyRedemption,
+        partialFulfilment: proposal,
+        discountAdjustments: [],
+      }
+    }
+
     const alreadyAnswered: Record<string, string> = {
       ACCEPTED: 'You have already approved the updated order.',
       DECLINED: 'You have already declined the updated order.',
@@ -1890,35 +2187,9 @@ async function respondToPartialFulfilment(
     throw createHttpError(409, alreadyAnswered[proposal.state] ?? 'This order is not waiting for your approval.')
   }
 
-  // Everything below up to the bridge call is pure computation — nothing is written yet.
-  const removedByItemId = matchProposalEntriesToOrderItems(order.items, proposal.removedItems)
-  const reducedByItemId = matchProposalEntriesToOrderItems(order.items, proposal.reducedItems)
-
-  const keptItems = order.items
-    .filter((item) => !removedByItemId.has(item.id))
-    .map((item) => {
-      const reduced = reducedByItemId.get(item.id)
-      const quantity = reduced ? reduced.toQuantity : item.quantity
-
-      return { id: item.id, quantity, lineTotal: item.price * quantity, changed: Boolean(reduced) }
-    })
-
-  const unmatchedCount =
-    proposal.removedItems.length -
-    removedByItemId.size +
-    (proposal.reducedItems.length - reducedByItemId.size)
-
-  if (unmatchedCount > 0) {
-    // Not fatal: the shop's copy of the order is authoritative for what actually gets packed,
-    // and it has already been told. Loud in the logs because it means the two item lists have
-    // drifted and this order's local line items may not mirror what the customer receives.
-    console.warn(
-      `[NearKart] ${unmatchedCount} item(s) in the partial-fulfilment proposal for order ${order.orderNumber} could not be matched to a local OrderItem.`,
-    )
-  }
-
-  const newSubtotal = keptItems.reduce((sum, item) => sum + item.lineTotal, 0)
-  const revised = await recomputeDiscountsForReducedOrder(order, newSubtotal)
+  // Pure computation — nothing is written before the bridge call.
+  const plan = planPartialFulfilmentForOrder(order, proposal)
+  const revised = await recomputeDiscountsForReducedOrder(order, plan.newSubtotal)
 
   const bridgeResult = await respondToInventoryPartialFulfilment({
     organizationId: order.shop.inventoryOrganizationId,
@@ -1943,11 +2214,11 @@ async function respondToPartialFulfilment(
     totalAmount: order.totalAmount,
   }
 
-  const updatedOrder = await prisma.$transaction(async (transaction) => {
-    if (!input.accepted) {
-      // Mirrors what the shop's side did (`cancelSalesOrder` — CANCELLED, no stock reversal
+  const updatedOrder = input.accepted
+    ? (await settleAcceptedPartialFulfilmentLocally(order, proposal)).order
+    : // Mirrors what the shop's side did (`cancelSalesOrder` — CANCELLED, no stock reversal
       // because nothing was ever deducted for a pending order).
-      return transaction.order.update({
+      await prisma.order.update({
         where: { id: order.id },
         data: {
           status: 'CANCELLED',
@@ -1957,57 +2228,6 @@ async function respondToPartialFulfilment(
         },
         include: { items: true, shop: true, review: true },
       })
-    }
-
-    if (removedByItemId.size > 0) {
-      await transaction.orderItem.deleteMany({ where: { id: { in: [...removedByItemId.keys()] } } })
-    }
-
-    for (const item of keptItems) {
-      if (!item.changed) {
-        continue
-      }
-
-      await transaction.orderItem.update({
-        where: { id: item.id },
-        data: { quantity: item.quantity, lineTotal: item.lineTotal },
-      })
-    }
-
-    if (revised.couponDropped && order.couponCode) {
-      // Give the code back: the redemption never applied to anything in the end, so it must not
-      // count against the customer's per-user limit or the coupon's global usage cap.
-      await transaction.couponRedemption.deleteMany({ where: { orderId: order.id } })
-      await transaction.coupon.updateMany({
-        where: { code: order.couponCode, timesRedeemed: { gt: 0 } },
-        data: { timesRedeemed: { decrement: 1 } },
-      })
-    }
-
-    return transaction.order.update({
-      where: { id: order.id },
-      data: {
-        // Status deliberately UNCHANGED (still PENDING_CONFIRMATION). This used to write
-        // ACCEPTED/`acceptedAt` on the theory that "accepting a revised order IS the shop
-        // confirming it" — that is no longer true. The customer's approval now hands the order
-        // back to the shop, which has to confirm it before any stock moves, because a walk-in can
-        // take the promised stock while the customer is deciding. The real ACCEPTED arrives on the
-        // CONFIRMED webhook (`applyInventoryOrderEvent`) once the shop commits.
-        //
-        // The line items and money below ARE applied now: they are exactly what the customer just
-        // agreed to, and showing them the list they approved is less confusing than showing the
-        // original. If the shop never confirms, the order is cancelled wholesale anyway.
-        subtotal: newSubtotal,
-        discountAmount: revised.discountAmount,
-        couponCode: revised.couponCode,
-        totalAmount: revised.totalAmount,
-        inventorySyncStatus: 'SYNCED',
-        inventorySyncError: null,
-        inventoryLastSyncedAt: new Date(),
-      },
-      include: { items: true, shop: true, review: true },
-    })
-  })
 
   await writeAuditLog({
     actorId: accessContext.userId,

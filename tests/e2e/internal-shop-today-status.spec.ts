@@ -87,9 +87,11 @@ describe('internal shop today-status endpoints', () => {
     })
     expect(Object.keys(initial.body.items[0]).sort()).toEqual(
       [
+        'closingTime',
         'inventoryBranchId',
         'isOpenToday',
         'name',
+        'openingTime',
         'shopId',
         'slug',
         'todayStatus',

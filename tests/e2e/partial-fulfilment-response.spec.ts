@@ -158,6 +158,24 @@ function mockBridgeProposal(order: PlacedOrder, proposal: unknown) {
   } as never)
 }
 
+/** Gives an already-placed order a coupon discount the way checkout used to record one. */
+async function attachCoupon(order: PlacedOrder, code: string, discount: number): Promise<PlacedOrder> {
+  const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
+  const coupon = await prisma.coupon.update({
+    where: { code },
+    data: { timesRedeemed: { increment: 1 } },
+  })
+  await prisma.couponRedemption.create({
+    data: { couponId: coupon.id, userId: stored.customerUserId!, orderId: order.id, discountAmount: discount },
+  })
+  const updated = await prisma.order.update({
+    where: { id: order.id },
+    data: { couponCode: code, discountAmount: discount, totalAmount: stored.totalAmount - discount },
+  })
+
+  return { ...order, totalAmount: updated.totalAmount }
+}
+
 function respond(order: PlacedOrder, accepted: boolean) {
   return request(app)
     .post(`/api/orders/${order.id}/partial-response`)
@@ -210,7 +228,8 @@ describe('POST /orders/:orderId/partial-response — accept', () => {
     const response = await respond(order, true)
 
     expect(response.status).toBe(200)
-    expect(response.body.item.status).toBe('ACCEPTED')
+    // Approval hands the order back to the shop — the real ACCEPTED only arrives on CONFIRMED.
+    expect(response.body.item.status).toBe('PENDING_CONFIRMATION')
     expect(response.body.item.subtotal).toBe(200)
     expect(response.body.item.totalAmount).toBe(200 + order.deliveryFee)
     expect(response.body.item.items).toHaveLength(1)
@@ -221,8 +240,8 @@ describe('POST /orders/:orderId/partial-response — accept', () => {
       where: { id: order.id },
       include: { items: true },
     })
-    expect(stored.status).toBe('ACCEPTED')
-    expect(stored.acceptedAt).not.toBeNull()
+    expect(stored.status).toBe('PENDING_CONFIRMATION')
+    expect(stored.acceptedAt).toBeNull()
     expect(stored.inventorySyncStatus).toBe('SYNCED')
     expect(stored.items).toHaveLength(1)
     expect(stored.subtotal).toBe(200)
@@ -252,7 +271,9 @@ describe('POST /orders/:orderId/partial-response — accept', () => {
       },
     })
 
-    const order = await placeOrder({ couponCode: code })
+    // Coupons are switched off at checkout (owner, 2026-09-26), but orders placed before that
+    // still carry one — attach it directly so the recompute rules stay covered.
+    const order = await attachCoupon(await placeOrder(), code, 50)
     expect(order.totalAmount).toBe(600 + order.deliveryFee - 50)
 
     mockBridgeProposal(order, buildProposal(order))
@@ -295,7 +316,7 @@ describe('POST /orders/:orderId/partial-response — accept', () => {
       },
     })
 
-    const order = await placeOrder({ couponCode: code })
+    const order = await attachCoupon(await placeOrder(), code, 300)
     // Proposal reduces the basket to a single unit — below the 300 discount already applied.
     const proposal = buildProposal(order)
     proposal.reducedItems[0]!.toQuantity = 1
@@ -352,10 +373,14 @@ describe('POST /orders/:orderId/partial-response — decline and guards', () => 
     expect(noProposal.status).toBe(409)
     expect(noProposal.body.message).toMatch(/nothing to approve/i)
 
-    mockBridgeProposal(order, buildProposal(order, { state: 'ACCEPTED' }))
-    const alreadyAnswered = await respond(order, true)
-    expect(alreadyAnswered.status).toBe(409)
-    expect(alreadyAnswered.body.message).toMatch(/already approved/i)
+    mockBridgeProposal(order, buildProposal(order, { state: 'EXPIRED' }))
+    const expired = await respond(order, true)
+    expect(expired.status).toBe(409)
+    expect(expired.body.message).toMatch(/expired/i)
+
+    mockBridgeProposal(order, buildProposal(order, { state: 'DECLINED' }))
+    const flipToAccept = await respond(order, true)
+    expect(flipToAccept.status).toBe(409)
 
     // Untouched throughout.
     const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
@@ -488,6 +513,70 @@ describe('GET /customer/orders — the "action needed" badge on the list', () =>
       ),
     ).toBe(true)
 
+    statusMock.mockReset()
+  })
+})
+
+describe('accepted proposal settles locally even when the first answer was lost', () => {
+  it('a replayed accept (bridge already holds CUSTOMER_ACCEPTED) applies the reduced order instead of a 409', async () => {
+    const order = await placeOrder()
+    // The first POST committed on the shop's side but its response never came back, so this
+    // app's copy still holds the original 600 basket.
+    mockBridgeProposal(order, buildProposal(order, { state: 'CUSTOMER_ACCEPTED' }))
+    respondMock.mockClear()
+
+    const replay = await respond(order, true)
+
+    expect(replay.status).toBe(200)
+    expect(replay.body.item.subtotal).toBe(200)
+    expect(replay.body.item.totalAmount).toBe(200 + order.deliveryFee)
+    expect(replay.body.item.items).toHaveLength(1)
+    // Nothing is re-sent across the bridge — the shop already has the answer.
+    expect(respondMock).not.toHaveBeenCalled()
+
+    // Idempotent: a second replay changes nothing.
+    const again = await respond(order, true)
+    expect(again.status).toBe(200)
+    expect(again.body.item.subtotal).toBe(200)
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } })
+    expect(stored.items).toHaveLength(1)
+    expect(stored.items[0]!.quantity).toBe(2)
+  })
+
+  it('the order-detail poll self-heals an accepted proposal that was never applied', async () => {
+    const order = await placeOrder()
+    mockBridgeProposal(order, buildProposal(order, { state: 'CUSTOMER_ACCEPTED' }))
+
+    const response = await request(app)
+      .get(`/api/orders/${order.id}`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+
+    expect(response.status).toBe(200)
+    expect(response.body.item.subtotal).toBe(200)
+    expect(response.body.item.totalAmount).toBe(200 + order.deliveryFee)
+    expect(response.body.item.items).toHaveLength(1)
+  })
+
+  it('a CONFIRMED webhook carrying the accepted proposal confirms AND settles the lines', async () => {
+    const order = await placeOrder()
+    statusMock.mockRejectedValue(new Error('bridge unreachable'))
+
+    const response = await request(app)
+      .post('/api/internal/order-events')
+      .set('x-internal-service-token', env.inventoryInternalToken)
+      .send({
+        externalOrderId: order.id,
+        status: 'CONFIRMED',
+        eventType: 'CONFIRMED',
+        partialFulfilment: buildProposal(order, { state: 'ACCEPTED' }),
+      })
+
+    expect(response.status).toBe(200)
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } })
+    expect(stored.status).toBe('ACCEPTED')
+    expect(stored.subtotal).toBe(200)
+    expect(stored.totalAmount).toBe(200 + order.deliveryFee)
+    expect(stored.items).toHaveLength(1)
     statusMock.mockReset()
   })
 })
