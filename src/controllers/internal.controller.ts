@@ -9,6 +9,7 @@ import {
   applyInventoryOrderEvent,
   INVENTORY_ORDER_EVENT_TYPES,
 } from '../services/orders.service'
+import { kvDel, kvSetNx } from '../lib/kvStore'
 import { updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
 const orderEventSchema = z.object({
@@ -38,7 +39,32 @@ const orderEventSchema = z.object({
   // call, and the one consumer (`applyInventoryOrderEvent`, for the push body) treats every
   // field defensively.
   partialFulfilment: z.unknown().optional(),
+  // One id per event, identical on every retry of it (NearCart-Inventory retries a timed-out or
+  // failed delivery up to 3 times). Optional: older Inventory builds don't send it.
+  eventId: z.string().trim().min(1).max(100).optional(),
 })
+
+/** How long a processed eventId is remembered. Inventory's retries span seconds; a day is ample. */
+const ORDER_EVENT_DEDUPE_TTL_SECONDS = 24 * 60 * 60
+
+/**
+ * Claims an event id so a retried delivery of the same event is acknowledged without being
+ * applied again — above all without pushing the customer twice (an attempt that timed out on the
+ * sender's side may well have been processed here). Fails open: a KV outage must not drop real
+ * events, so it then behaves as before (process every delivery).
+ */
+async function claimOrderEvent(eventId: string | undefined): Promise<'claimed' | 'duplicate' | 'unclaimed'> {
+  if (!eventId) {
+    return 'unclaimed'
+  }
+
+  try {
+    return (await kvSetNx(`order-event:${eventId}`, '1', ORDER_EVENT_DEDUPE_TTL_SECONDS)) ? 'claimed' : 'duplicate'
+  } catch (error) {
+    console.warn('[NearKart] Order-event dedupe store unavailable — processing without it:', error)
+    return 'unclaimed'
+  }
+}
 
 const KNOWN_ORDER_EVENT_TYPES = new Set<string>(INVENTORY_ORDER_EVENT_TYPES)
 
@@ -51,9 +77,8 @@ async function receiveInventoryOrderEventHandler(
     const payload = orderEventSchema.parse(request.body)
 
     if (!KNOWN_ORDER_EVENT_TYPES.has(payload.eventType)) {
-      // Acknowledge and drop. The sender is fire-and-forget with no retry, so a non-2xx here
-      // would just produce a confusing warning in its logs for an event we legitimately have
-      // nothing to do with.
+      // Acknowledge and drop. A non-2xx here would only make the sender retry and log warnings
+      // for an event we legitimately have nothing to do with.
       console.warn(
         `[NearKart] Ignoring unknown inventory order event type "${payload.eventType}" for order ${payload.externalOrderId}.`,
       )
@@ -61,9 +86,25 @@ async function receiveInventoryOrderEventHandler(
       return
     }
 
-    await applyInventoryOrderEvent(
-      payload as Parameters<typeof applyInventoryOrderEvent>[0],
-    )
+    const claim = await claimOrderEvent(payload.eventId)
+
+    if (claim === 'duplicate') {
+      response.status(200).json({ received: true, duplicate: true })
+      return
+    }
+
+    try {
+      await applyInventoryOrderEvent(
+        payload as Parameters<typeof applyInventoryOrderEvent>[0],
+      )
+    } catch (error) {
+      // Not applied — release the claim so the sender's retry is processed instead of dropped.
+      if (claim === 'claimed') {
+        await kvDel(`order-event:${payload.eventId}`).catch(() => undefined)
+      }
+
+      throw error
+    }
 
     response.status(200).json({ received: true })
   } catch (error) {

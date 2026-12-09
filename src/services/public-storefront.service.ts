@@ -20,6 +20,7 @@ import {
   assertWithinServiceArea,
   buildBoundingBox,
   computeDeliveryFee,
+  effectiveServiceRadiusKm,
   haversineDistanceKm,
 } from '../utils/geo'
 import { resolveBasketDeliveryAllocation } from './delivery-pricing.service'
@@ -248,7 +249,8 @@ function mapPublicShopDetail(shop: Shop) {
     pincode: shop.pincode,
     openingTime: shop.openingTime,
     closingTime: shop.closingTime,
-    serviceRadiusKm: shop.serviceRadiusKm,
+    // The radius actually enforced (never below the default — see effectiveServiceRadiusKm).
+    serviceRadiusKm: effectiveServiceRadiusKm(shop),
   }
 }
 
@@ -403,6 +405,9 @@ function mapAvailabilityItem(
       quantityAccepted: item.quantityAccepted,
       availableQty: item.availableQuantity,
       status: item.status,
+      // 'VARIANT_UNAVAILABLE' when the picked option (size/pack) is gone — clients use it to say
+      // "re-add this item" rather than "out of stock".
+      code: item.code ?? null,
       stockStatus: item.stockStatus,
       reason: item.reason,
       price: item.price,
@@ -427,6 +432,7 @@ function mapAvailabilityItem(
     availableQty: item.availableQuantity,
     stockStatus: item.stockStatus,
     status: item.status,
+    code: item.code ?? null,
     reason: item.reason,
     price: item.price,
     mrp: item.mrp,
@@ -792,7 +798,7 @@ async function computePublicShops(
       }))
       .filter(
         ({ shop, distanceKm }) =>
-          distanceKm <= (shop.serviceRadiusKm ?? DEFAULT_SHOP_MATCH_RADIUS_KM),
+          distanceKm <= effectiveServiceRadiusKm(shop),
       )
       .sort((a, b) => a.distanceKm - b.distanceKm)
 
@@ -938,7 +944,7 @@ function filterShopsInServiceRange<T extends GeoScopedShop>(
         shop.longitude as number,
       ),
     }))
-    .filter(({ shop, distanceKm }) => distanceKm <= (shop.serviceRadiusKm ?? DEFAULT_SHOP_MATCH_RADIUS_KM))
+    .filter(({ shop, distanceKm }) => distanceKm <= effectiveServiceRadiusKm(shop))
     .sort((a, b) => a.distanceKm - b.distanceKm)
     .map(({ shop }) => shop)
 }

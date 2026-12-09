@@ -142,7 +142,8 @@ describe('POST /api/public/delivery-quote', () => {
   it('leaves a shop the drop is outside the service radius of out of the quote', async () => {
     const [inRange, outOfRange] = await Promise.all([
       createShopKmNorth(1.0),
-      createShopKmNorth(1.2, { serviceRadiusKm: 0.5 }),
+      // Just past the default radius, with the smallest radius a shop may set (the default).
+      createShopKmNorth(env.defaultServiceRadiusKm + 0.5, { serviceRadiusKm: env.defaultServiceRadiusKm }),
     ])
 
     const response = await quote([inRange.shopId, outOfRange.shopId])

@@ -26,8 +26,7 @@ function optionalTrimmedStringMax(max: number) {
 // `shopGeoQuerySchema` and `orders.validation.ts`'s `checkoutPayloadSchema` already bound these
 // correctly; this was the one place (shared with shop-owner.validation.ts's identical copy) that
 // didn't.
-const optionalLatitude = z.number().finite().min(-90).max(90).optional().nullable()
-const optionalLongitude = z.number().finite().min(-180).max(180).optional().nullable()
+const ADDRESS_PIN_MESSAGE = 'Set the pin on the map for this address'
 
 // Adversarial sweep bug fix: none of these free-text fields had an upper bound — confirmed live,
 // a 100,000-character `fullName` was accepted and stored as-is (200 OK). Bounds below are
@@ -73,8 +72,10 @@ const createAddressSchema = z.object({
   area: optionalArea,
   pincode: z.string().trim().min(1, 'Pincode is required').max(MAX_PINCODE_LENGTH),
   landmark: optionalLandmark,
-  latitude: optionalLatitude,
-  longitude: optionalLongitude,
+  // Required (product decision 2026-12-09): an address without a map pin can't be checked against
+  // a shop's delivery radius, and checkout now refuses one. Clients capture it with the map picker.
+  latitude: z.number({ message: ADDRESS_PIN_MESSAGE }).finite().min(-90).max(90),
+  longitude: z.number({ message: ADDRESS_PIN_MESSAGE }).finite().min(-180).max(180),
   isDefault: z.boolean().optional(),
 })
 
@@ -83,6 +84,12 @@ const updateAddressSchema = createAddressSchema
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
     'At least one address field is required',
+  )
+  // The pin moves as a pair — half a coordinate is no location. (Neither may be cleared: the
+  // fields above no longer accept null.)
+  .refine(
+    (value) => (value.latitude === undefined) === (value.longitude === undefined),
+    { message: 'Send both latitude and longitude when moving the map pin', path: ['latitude'] },
   )
 
 const registerDeviceTokenSchema = z.object({

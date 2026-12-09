@@ -35,6 +35,8 @@ async function placeOrder() {
       city: 'Test City',
       pincode: '400001',
       paymentMethod: 'COD',
+      latitude: 23.03,
+      longitude: 72.56,
       items: [{ productId: `ac-${Math.random().toString(36).slice(2, 8)}`, quantity: 1 }],
     })
   expect(response.status).toBe(201)

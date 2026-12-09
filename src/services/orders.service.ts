@@ -18,11 +18,13 @@ import { sendPushToCustomer } from './push-notification.service'
 import {
   cancelSalesOrderInInventory,
   getInventorySalesOrderStatus,
+  getInventoryUpstreamErrors,
   pushSalesOrderToInventory,
   respondToInventoryPartialFulfilment,
 } from './inventory-client.service'
 import type {
   InventoryPartialFulfilment,
+  InventorySalesOrderStatusResponse,
   PushSalesOrderPayment,
 } from './inventory-client.service'
 import { createHttpError } from '../utils/httpError'
@@ -434,6 +436,35 @@ async function resolveCheckoutGroupId(input: {
   return recent?.checkoutGroupId ?? `${input.customerUserId.slice(-8)}-${randomUUID()}`
 }
 
+/**
+ * Product decision 2026-12-09: every order needs a pinned delivery location. A saved address
+ * without coordinates used to skip the service-radius check entirely (`assertWithinServiceArea`
+ * cannot measure a distance it doesn't have), so it could order from any shop in the city — and
+ * the driver had no pin to ride to. A saved address must carry its own pin (the device's location
+ * is no stand-in for it); an ad-hoc address must send one.
+ */
+function assertDeliveryLocationKnown(
+  customerAddress: { id: string; label: string | null; latitude: number | null; longitude: number | null } | null,
+  latitude: number | null,
+  longitude: number | null,
+): void {
+  if (customerAddress && (customerAddress.latitude == null || customerAddress.longitude == null)) {
+    throw createHttpError(
+      400,
+      `Your saved address${customerAddress.label ? ` "${customerAddress.label}"` : ''} has no map pin. Edit it and set the pin on the map so we can check the shop delivers there.`,
+      { code: 'ADDRESS_LOCATION_REQUIRED', addressId: customerAddress.id },
+    )
+  }
+
+  if (latitude == null || longitude == null) {
+    throw createHttpError(
+      400,
+      'Please set your delivery location on the map so we can check the shop delivers there.',
+      { code: 'DELIVERY_LOCATION_REQUIRED' },
+    )
+  }
+}
+
 async function createOrderLocked(
   payload: CheckoutPayloadInput,
   options: CreateOrderOptions,
@@ -454,6 +485,8 @@ async function createOrderLocked(
   const effectiveLatitude = customerAddress?.latitude ?? payload.latitude ?? null
   const effectiveLongitude =
     customerAddress?.longitude ?? payload.longitude ?? null
+
+  assertDeliveryLocationKnown(customerAddress, effectiveLatitude, effectiveLongitude)
 
   const checkoutSnapshot = await getAuthoritativeCheckoutSnapshot({
     shopId: payload.shopId,
@@ -972,9 +1005,13 @@ async function reconcileFailedInventorySyncs(): Promise<{
     }
 
     try {
+      // SYNC_RETRY: this cancel was accepted from the customer while the order was pending and
+      // they were told it is cancelled — it has to land even if the shop confirmed meanwhile.
+      // The only call site allowed to cancel past PENDING (see cancelSalesOrderInInventory).
       await cancelSalesOrderInInventory({
         organizationId: order.shop.inventoryOrganizationId,
         externalOrderId: order.id,
+        reason: 'SYNC_RETRY',
       })
 
       await prisma.order.update({
@@ -1130,122 +1167,7 @@ async function refreshOrderStatusFromInventory(
 
   try {
     const bridgeStatus = await getInventorySalesOrderStatus(order.id)
-    const mappedStatus = mapInventorySalesOrderStatus(bridgeStatus.status)
-    const hasForwardStatusMove =
-      Boolean(mappedStatus) && isForwardOrderStatusTransition(order.status, mappedStatus!)
-
-    const updateData: Prisma.OrderUpdateInput = {}
-
-    if (hasForwardStatusMove) {
-      updateData.status = mappedStatus!
-      updateData.inventorySyncStatus = 'SYNCED'
-      updateData.inventorySyncError = null
-      updateData.inventoryLastSyncedAt = new Date()
-
-      if (mappedStatus === 'ACCEPTED' && !order.acceptedAt) {
-        updateData.acceptedAt = bridgeStatus.confirmedAt
-          ? new Date(bridgeStatus.confirmedAt)
-          : new Date()
-      }
-
-      if (mappedStatus === 'DELIVERED' && !order.deliveredAt) {
-        updateData.deliveredAt = bridgeStatus.deliveredAt
-          ? new Date(bridgeStatus.deliveredAt)
-          : new Date()
-      }
-
-      // Delivery-proof photo, if the bridge response carries one — defensive read, since the
-      // sibling NearCart-Inventory repo's poll-status endpoint may not send this field yet (it's
-      // being added there separately). Only ever set when a value is actually present, so an
-      // older/not-yet-updated bridge response never overwrites an already-stored photo with
-      // nothing.
-      if (bridgeStatus.deliveryProofPhotoUrl) {
-        updateData.deliveryProofPhotoUrl = bridgeStatus.deliveryProofPhotoUrl
-      }
-
-      // Cash/pay-on-pickup orders are settled the moment the driver hands over the goods —
-      // there's no separate "mark paid" step anywhere in this codebase (confirmed by grep:
-      // nothing else ever writes PaymentStatus.PAID), so without this every COD order stays
-      // PENDING forever, even after delivery. ONLINE is deliberately left untouched: there's no
-      // payment-gateway integration here to confirm money actually moved, so PENDING is the
-      // honest state for it.
-      if (
-        mappedStatus === 'DELIVERED' &&
-        order.paymentStatus === 'PENDING' &&
-        (order.paymentMethod === 'COD' || order.paymentMethod === 'PAY_ON_PICKUP')
-      ) {
-        updateData.paymentStatus = 'PAID'
-      }
-    }
-
-    // Assigned-driver identity/contact — deliberately evaluated independently of
-    // `hasForwardStatusMove` above. Driver (re)assignment does not always coincide with a status
-    // change (e.g. a decline-and-reassign while the order stays READY), and this poll is the only
-    // fallback for driver info at all — the DRIVER_ASSIGNED/DRIVER_UNASSIGNED push webhook
-    // (`applyInventoryOrderEvent`) is fire-and-forget with no retry on the Inventory side, so a
-    // dropped webhook used to mean the customer's driver fields never updated (or never cleared)
-    // for the rest of that delivery, full stop — polling couldn't help because the field wasn't
-    // even in the response. `bridgeStatus.assignedDriver === undefined` means an older bridge
-    // deployment that doesn't select this relation yet — no signal either way, existing fields
-    // are left untouched.
-    if (bridgeStatus.assignedDriver !== undefined) {
-      if (bridgeStatus.assignedDriver) {
-        const driverInfoChanged =
-          order.driverName !== bridgeStatus.assignedDriver.fullName ||
-          order.driverPhone !== bridgeStatus.assignedDriver.phone ||
-          order.driverVehicleType !== bridgeStatus.assignedDriver.vehicleType
-
-        if (driverInfoChanged) {
-          updateData.driverName = bridgeStatus.assignedDriver.fullName
-          updateData.driverPhone = bridgeStatus.assignedDriver.phone
-          updateData.driverVehicleType = bridgeStatus.assignedDriver.vehicleType
-
-          if (!order.driverAssignedAt) {
-            updateData.driverAssignedAt = bridgeStatus.driverAssignedAt
-              ? new Date(bridgeStatus.driverAssignedAt)
-              : new Date()
-          }
-        }
-      } else if (order.driverName || order.driverPhone || order.driverVehicleType || order.driverAssignedAt) {
-        // The bridge explicitly reports no driver currently assigned (e.g. a decline with no
-        // immediate replacement) — clear stale identity/contact info rather than leaving the
-        // customer looking at a driver who is no longer delivering their order.
-        updateData.driverName = null
-        updateData.driverPhone = null
-        updateData.driverVehicleType = null
-        updateData.driverAssignedAt = null
-      }
-    }
-
-    if (Object.keys(updateData).length === 0) {
-      return { order, partialFulfilment: bridgeStatus.partialFulfilment ?? null }
-    }
-
-    // A successful poll that only changed driver fields (no forward status move) still counts as
-    // a successful sync — record it the same way the status-move branch above does, so
-    // `inventoryLastSyncedAt`/`inventorySyncStatus` stay meaningful regardless of which fields
-    // actually changed.
-    if (!hasForwardStatusMove) {
-      updateData.inventorySyncStatus = 'SYNCED'
-      updateData.inventorySyncError = null
-      updateData.inventoryLastSyncedAt = new Date()
-    }
-
-    const updatedOrder = await prisma.order.update({
-      where: { id: order.id },
-      data: updateData,
-      include: { items: true, shop: true, review: true },
-    })
-
-    // LOYALTY DISABLED 2026-09-26 (owner): delivered orders no longer earn points.
-    // if (mappedStatus === 'DELIVERED' && hasForwardStatusMove) {
-    //   await awardLoyaltyPointsForOrder(updatedOrder)
-    // }
-
-    return {
-      order: updatedOrder,
-      partialFulfilment: bridgeStatus.partialFulfilment ?? null,
-    }
+    return await applyInventoryStatusSnapshot(order, bridgeStatus)
   } catch (error) {
     console.warn(
       `[NearKart] Failed to refresh order ${order.orderNumber} status from the inventory bridge:`,
@@ -1253,6 +1175,158 @@ async function refreshOrderStatusFromInventory(
     )
 
     return { order, partialFulfilment: null }
+  }
+}
+
+/**
+ * The shop's proposal as the customer should see it. An OPEN proposal (still awaiting the
+ * customer, or the shop's second confirmation) on an order that is no longer pending has nothing
+ * left to answer — the shop rejected/cancelled it first — so it is dropped rather than leaving the
+ * order on "waiting for your approval" (audit 2026-12-09). Settled proposals are history and stay.
+ */
+function visiblePartialFulfilment(
+  status: OrderStatus,
+  proposal: InventoryPartialFulfilment | null | undefined,
+): InventoryPartialFulfilment | null {
+  if (!proposal) {
+    return null
+  }
+
+  const open = proposal.state === 'AWAITING_CUSTOMER' || proposal.state === 'CUSTOMER_ACCEPTED'
+  return open && status !== 'PENDING_CONFIRMATION' ? null : proposal
+}
+
+/**
+ * Applies one read of the shop's SalesOrder (the by-external poll, or just the `status` a refused
+ * cancel reported) to this app's copy: forward-only status moves, timestamps, proof photo, COD
+ * settlement and driver fields. Split out of `refreshOrderStatusFromInventory` so callers that
+ * already hold a snapshot don't pay a second round trip. May throw on a DB error — callers that
+ * must never fail wrap it.
+ */
+async function applyInventoryStatusSnapshot(
+  order: OrderWithRelations,
+  bridgeStatus: Pick<InventorySalesOrderStatusResponse, 'status'> &
+    Partial<InventorySalesOrderStatusResponse>,
+): Promise<{ order: OrderWithRelations; partialFulfilment: InventoryPartialFulfilment | null }> {
+  if (TERMINAL_ORDER_STATUSES.has(order.status)) {
+    return { order, partialFulfilment: null }
+  }
+
+  const mappedStatus = mapInventorySalesOrderStatus(bridgeStatus.status)
+  const hasForwardStatusMove =
+    Boolean(mappedStatus) && isForwardOrderStatusTransition(order.status, mappedStatus!)
+
+  const updateData: Prisma.OrderUpdateInput = {}
+
+  if (hasForwardStatusMove) {
+    updateData.status = mappedStatus!
+    updateData.inventorySyncStatus = 'SYNCED'
+    updateData.inventorySyncError = null
+    updateData.inventoryLastSyncedAt = new Date()
+
+    if (mappedStatus === 'ACCEPTED' && !order.acceptedAt) {
+      updateData.acceptedAt = bridgeStatus.confirmedAt
+        ? new Date(bridgeStatus.confirmedAt)
+        : new Date()
+    }
+
+    if (mappedStatus === 'DELIVERED' && !order.deliveredAt) {
+      updateData.deliveredAt = bridgeStatus.deliveredAt
+        ? new Date(bridgeStatus.deliveredAt)
+        : new Date()
+    }
+
+    // Delivery-proof photo, if the bridge response carries one — defensive read, since the
+    // sibling NearCart-Inventory repo's poll-status endpoint may not send this field yet (it's
+    // being added there separately). Only ever set when a value is actually present, so an
+    // older/not-yet-updated bridge response never overwrites an already-stored photo with
+    // nothing.
+    if (bridgeStatus.deliveryProofPhotoUrl) {
+      updateData.deliveryProofPhotoUrl = bridgeStatus.deliveryProofPhotoUrl
+    }
+
+    // Cash/pay-on-pickup orders are settled the moment the driver hands over the goods —
+    // there's no separate "mark paid" step anywhere in this codebase (confirmed by grep:
+    // nothing else ever writes PaymentStatus.PAID), so without this every COD order stays
+    // PENDING forever, even after delivery. ONLINE is deliberately left untouched: there's no
+    // payment-gateway integration here to confirm money actually moved, so PENDING is the
+    // honest state for it.
+    if (
+      mappedStatus === 'DELIVERED' &&
+      order.paymentStatus === 'PENDING' &&
+      (order.paymentMethod === 'COD' || order.paymentMethod === 'PAY_ON_PICKUP')
+    ) {
+      updateData.paymentStatus = 'PAID'
+    }
+  }
+
+  // Assigned-driver identity/contact — deliberately evaluated independently of
+  // `hasForwardStatusMove` above. Driver (re)assignment does not always coincide with a status
+  // change (e.g. a decline-and-reassign while the order stays READY), and this poll is the only
+  // fallback for driver info at all — the DRIVER_ASSIGNED/DRIVER_UNASSIGNED push webhook
+  // (`applyInventoryOrderEvent`) is fire-and-forget with no retry on the Inventory side, so a
+  // dropped webhook used to mean the customer's driver fields never updated (or never cleared)
+  // for the rest of that delivery, full stop — polling couldn't help because the field wasn't
+  // even in the response. `bridgeStatus.assignedDriver === undefined` means an older bridge
+  // deployment that doesn't select this relation yet — no signal either way, existing fields
+  // are left untouched.
+  if (bridgeStatus.assignedDriver !== undefined) {
+    if (bridgeStatus.assignedDriver) {
+      const driverInfoChanged =
+        order.driverName !== bridgeStatus.assignedDriver.fullName ||
+        order.driverPhone !== bridgeStatus.assignedDriver.phone ||
+        order.driverVehicleType !== bridgeStatus.assignedDriver.vehicleType
+
+      if (driverInfoChanged) {
+        updateData.driverName = bridgeStatus.assignedDriver.fullName
+        updateData.driverPhone = bridgeStatus.assignedDriver.phone
+        updateData.driverVehicleType = bridgeStatus.assignedDriver.vehicleType
+
+        if (!order.driverAssignedAt) {
+          updateData.driverAssignedAt = bridgeStatus.driverAssignedAt
+            ? new Date(bridgeStatus.driverAssignedAt)
+            : new Date()
+        }
+      }
+    } else if (order.driverName || order.driverPhone || order.driverVehicleType || order.driverAssignedAt) {
+      // The bridge explicitly reports no driver currently assigned (e.g. a decline with no
+      // immediate replacement) — clear stale identity/contact info rather than leaving the
+      // customer looking at a driver who is no longer delivering their order.
+      updateData.driverName = null
+      updateData.driverPhone = null
+      updateData.driverVehicleType = null
+      updateData.driverAssignedAt = null
+    }
+  }
+
+  if (Object.keys(updateData).length === 0) {
+    return { order, partialFulfilment: visiblePartialFulfilment(order.status, bridgeStatus.partialFulfilment) }
+  }
+
+  // A successful poll that only changed driver fields (no forward status move) still counts as
+  // a successful sync — record it the same way the status-move branch above does, so
+  // `inventoryLastSyncedAt`/`inventorySyncStatus` stay meaningful regardless of which fields
+  // actually changed.
+  if (!hasForwardStatusMove) {
+    updateData.inventorySyncStatus = 'SYNCED'
+    updateData.inventorySyncError = null
+    updateData.inventoryLastSyncedAt = new Date()
+  }
+
+  const updatedOrder = await prisma.order.update({
+    where: { id: order.id },
+    data: updateData,
+    include: { items: true, shop: true, review: true },
+  })
+
+  // LOYALTY DISABLED 2026-09-26 (owner): delivered orders no longer earn points.
+  // if (mappedStatus === 'DELIVERED' && hasForwardStatusMove) {
+  //   await awardLoyaltyPointsForOrder(updatedOrder)
+  // }
+
+  return {
+    order: updatedOrder,
+    partialFulfilment: visiblePartialFulfilment(updatedOrder.status, bridgeStatus.partialFulfilment),
   }
 }
 
@@ -1337,6 +1411,33 @@ async function buildOrderTracking(order: OrderWithRelations) {
   }
 }
 
+/**
+ * Brings one order in line with the shop's side: polls its SalesOrder (status, driver, proof
+ * photo — see `refreshOrderStatusFromInventory`) and, if the customer's approval of a reduced
+ * order landed over there but this app never applied it (lost response, failed local write,
+ * dropped webhook), settles that too. A no-op once applied. Never throws — shared by the order
+ * detail and the orders-list reconcile.
+ */
+async function reconcileOrderWithInventory(
+  order: OrderWithRelations,
+): Promise<{ order: OrderWithRelations; partialFulfilment: InventoryPartialFulfilment | null }> {
+  const { order: polledOrder, partialFulfilment } = await refreshOrderStatusFromInventory(order)
+  let refreshedOrder = polledOrder
+
+  if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
+    try {
+      refreshedOrder = (await settleAcceptedPartialFulfilmentLocally(polledOrder, partialFulfilment)).order
+    } catch (error) {
+      console.warn(
+        `[NearKart] Could not settle the accepted partial fulfilment for order ${polledOrder.orderNumber}:`,
+        error instanceof Error ? error.message : error,
+      )
+    }
+  }
+
+  return { order: refreshedOrder, partialFulfilment }
+}
+
 async function getOrderById(orderId: string, accessContext: OrderAccessContext) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -1353,23 +1454,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: polledOrder, partialFulfilment } =
-    await refreshOrderStatusFromInventory(order)
-  // Self-heal: if the customer's approval of a reduced order landed on the shop's side but this
-  // app never applied it (lost response, failed local write, dropped webhook), the poll is where
-  // that is noticed. A no-op once applied. Never allowed to fail the order view.
-  let refreshedOrder = polledOrder
-
-  if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
-    try {
-      refreshedOrder = (await settleAcceptedPartialFulfilmentLocally(polledOrder, partialFulfilment)).order
-    } catch (error) {
-      console.warn(
-        `[NearKart] Could not settle the accepted partial fulfilment for order ${polledOrder.orderNumber}:`,
-        error instanceof Error ? error.message : error,
-      )
-    }
-  }
+  const { order: refreshedOrder, partialFulfilment } = await reconcileOrderWithInventory(order)
 
   const tracking = await buildOrderTracking(refreshedOrder)
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(refreshedOrder.id)
@@ -1378,6 +1463,46 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
   // stored here — the shop owns it, and a stale local copy of "do you approve this?" would be
   // worse than none. Null when there is nothing to review, or when the bridge was unreachable.
   return { ...mapOrder(refreshedOrder), tracking, loyaltyRedemption, partialFulfilment }
+}
+
+/**
+ * After the bridge refused a customer cancel (409): applies the status it reported
+ * (`upstreamErrors.status`, and the SalesOrder id when this side never learned it because the
+ * checkout push "failed"), else re-polls. Never throws — the customer gets the 409 either way.
+ */
+async function applyRefusedCancelStatus(
+  order: OrderWithRelations,
+  error: unknown,
+): Promise<OrderWithRelations> {
+  try {
+    const upstream = getInventoryUpstreamErrors(error)
+    const reportedStatus = typeof upstream?.status === 'string' ? upstream.status : null
+    let current = order
+
+    if (!current.inventorySalesOrderId && typeof upstream?.salesOrderId === 'string') {
+      current = await prisma.order.update({
+        where: { id: current.id },
+        data: { inventorySalesOrderId: upstream.salesOrderId, inventorySyncStatus: 'SYNCED', inventorySyncError: null },
+        include: { items: true, shop: true, review: true },
+      })
+    }
+
+    if (reportedStatus) {
+      const applied = await applyInventoryStatusSnapshot(current, { status: reportedStatus })
+
+      if (applied.order.status !== 'PENDING_CONFIRMATION') {
+        return applied.order
+      }
+    }
+
+    return (await refreshOrderStatusFromInventory(current)).order
+  } catch (applyError) {
+    console.warn(
+      `[NearKart] Could not record the shop's status for order ${order.orderNumber} after a refused cancel:`,
+      applyError instanceof Error ? applyError.message : applyError,
+    )
+    return order
+  }
 }
 
 /**
@@ -1481,6 +1606,7 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
       await cancelSalesOrderInInventory({
         organizationId: reconciledOrder.shop!.inventoryOrganizationId!,
         externalOrderId: reconciledOrder.id,
+        reason: 'CUSTOMER',
       })
 
       syncUpdate = {
@@ -1493,8 +1619,11 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
       const message = error instanceof Error ? error.message : 'Unknown error'
 
       if (status === 409) {
-        // The shop's side already closed this order. Pull its real status and tell the customer.
-        const { order: latest } = await refreshOrderStatusFromInventory(reconciledOrder)
+        // The shop's side has moved on: it confirmed the order (customers may cancel only while
+        // it is pending — the bridge refuses anything later, audit 2026-12-09) or already closed
+        // it. The refusal carries the real status; apply it so the customer sees the truth here
+        // and everywhere else, then fall back to a poll if it didn't.
+        const latest = await applyRefusedCancelStatus(reconciledOrder, error)
 
         throw createHttpError(
           409,
@@ -1504,6 +1633,7 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
                 reason[latest.status] ??
                 `it is already ${latest.status.replace(/_/g, ' ').toLowerCase()}.`
               }`,
+          { code: 'ORDER_NOT_CANCELLABLE', status: latest.status },
         )
       }
 
@@ -2138,6 +2268,40 @@ function asUsablePartialFulfilment(value: unknown): InventoryPartialFulfilment |
 }
 
 /**
+ * The customer answered a proposal the shop no longer needs answered (it rejected, cancelled or
+ * otherwise moved the order on first). Applies the shop's real status when we have it and returns
+ * the order with no proposal and `responseIgnored: true`, so the client simply shows what really
+ * happened. Never throws on the apply — the read is what matters to the customer.
+ */
+async function answerPartialResponseQuietly(
+  order: OrderWithRelations,
+  bridgeStatus: (Pick<InventorySalesOrderStatusResponse, 'status'> & Partial<InventorySalesOrderStatusResponse>) | null,
+) {
+  let latest = order
+
+  if (bridgeStatus) {
+    try {
+      latest = (await applyInventoryStatusSnapshot(order, bridgeStatus)).order
+    } catch (error) {
+      console.warn(
+        `[NearKart] Could not record the shop's status for order ${order.orderNumber} after a late partial-fulfilment answer:`,
+        error instanceof Error ? error.message : error,
+      )
+    }
+  }
+
+  const loyaltyRedemption = await getLoyaltyRedemptionForOrder(latest.id)
+
+  return {
+    ...mapOrder(latest),
+    loyaltyRedemption,
+    partialFulfilment: null,
+    discountAdjustments: [] as PartialFulfilmentDiscountAdjustment[],
+    responseIgnored: true,
+  }
+}
+
+/**
  * `POST /api/orders/:orderId/partial-response` — the customer approves or refuses the shop's
  * reduced order.
  *
@@ -2163,6 +2327,12 @@ async function respondToPartialFulfilment(
 
   assertOrderAccessible(order, accessContext)
 
+  // Already closed here (the shop rejected/cancelled before the customer answered, and that
+  // reached us): nothing left to answer — return the real status instead of an error.
+  if (TERMINAL_ORDER_STATUSES.has(order.status)) {
+    return answerPartialResponseQuietly(order, null)
+  }
+
   if (!order.inventorySalesOrderId || !order.shop?.inventoryOrganizationId) {
     throw createHttpError(409, 'This order is not waiting for your approval.')
   }
@@ -2185,6 +2355,15 @@ async function respondToPartialFulfilment(
   }
 
   const proposal = bridgeStatus.partialFulfilment
+  const bridgeOrderStatus = mapInventorySalesOrderStatus(bridgeStatus.status)
+  // The shop has moved the order on (rejected/cancelled it, or confirmed the original) while the
+  // customer was deciding. Bug fixed 2026-12-09: this was a 409 and the order kept showing
+  // "waiting for your approval". Now the answer is a quiet no-op that reports the real status.
+  const shopMovedOn = Boolean(bridgeOrderStatus) && bridgeOrderStatus !== 'PENDING_CONFIRMATION'
+
+  if (shopMovedOn && (!proposal || proposal.state === 'AWAITING_CUSTOMER')) {
+    return answerPartialResponseQuietly(order, bridgeStatus)
+  }
 
   if (!proposal) {
     throw createHttpError(409, 'There is nothing to approve on this order.')
@@ -2234,6 +2413,11 @@ async function respondToPartialFulfilment(
       }
     }
 
+    if (bridgeOrderStatus && TERMINAL_ORDER_STATUSES.has(bridgeOrderStatus)) {
+      // e.g. the proposal EXPIRED and the order was cancelled — show that, don't argue about it.
+      return answerPartialResponseQuietly(order, bridgeStatus)
+    }
+
     const alreadyAnswered: Record<string, string> = {
       ACCEPTED: 'You have already approved the updated order.',
       DECLINED: 'You have already declined the updated order.',
@@ -2263,6 +2447,17 @@ async function respondToPartialFulfilment(
         }
       : {}),
   })
+
+  // `applied: false` with the order no longer pending = the shop rejected/cancelled/confirmed it
+  // between our read and this answer. Nothing was applied over there, so nothing is applied here.
+  if (bridgeResult.applied === false) {
+    const resultStatus = mapInventorySalesOrderStatus(bridgeResult.status)
+
+    if (resultStatus && resultStatus !== 'PENDING_CONFIRMATION' &&
+        !(input.accepted && bridgeResult.partialFulfilment && isAcceptedPartialFulfilmentState(bridgeResult.partialFulfilment.state))) {
+      return answerPartialResponseQuietly(order, { status: bridgeResult.status, partialFulfilment: bridgeResult.partialFulfilment })
+    }
+  }
 
   const beforeSnapshot = {
     status: order.status,
@@ -2317,60 +2512,102 @@ async function respondToPartialFulfilment(
  * long the whole batch gets before the list gives up on it.
  *
  * The orders list can hold years of history, and each lookup is a real HTTP round trip to the
- * shop's back office — one call per order would make the list unusably slow. Only orders that
- * could plausibly be awaiting an answer are looked at (still PENDING_CONFIRMATION, actually
- * bridged), the newest few at that, and the batch is bounded by a wall-clock budget well below
- * `inventoryRequestTimeoutMs` (8s) because a list that hangs is worse than a missing badge.
+ * shop's back office — one call per order would make the list unusably slow. Only orders that can
+ * still change (non-terminal, actually bridged) are looked at, the newest few at that, and the
+ * batch is bounded by a wall-clock budget well below `inventoryRequestTimeoutMs` (8s) because a
+ * list that hangs is worse than a slightly stale row.
  */
-const ORDER_LIST_PARTIAL_FULFILMENT_MAX_LOOKUPS = 5
-const ORDER_LIST_PARTIAL_FULFILMENT_BUDGET_MS = 1_500
+const ORDER_LIST_RECONCILE_MAX_LOOKUPS = 5
+const ORDER_LIST_RECONCILE_BUDGET_MS = 1_500
+/**
+ * An order past PENDING_CONFIRMATION is re-checked from the list at most this often (the detail
+ * view always polls). Pending orders are checked on every list load, as before, because that is
+ * the only way the list learns a proposal is waiting on the customer.
+ */
+const ORDER_LIST_RECONCILE_MIN_INTERVAL_SECONDS = 60
 
 /**
- * Resolves which of a customer's orders are currently waiting on them to approve a reduced order,
- * so the list can show an "action needed" badge without opening each one.
+ * Reconciles the customer's newest live orders against the shop's side, so the list doesn't show
+ * a stale status when a webhook was lost (audit 2026-12-09 — before this, only the order-detail
+ * poll healed a lost event; the list stayed on "Pending" until the customer opened the order).
+ * Same work as the detail view (`reconcileOrderWithInventory`), bounded: at most
+ * ORDER_LIST_RECONCILE_MAX_LOOKUPS bridge calls, a 1.5s budget, and a per-order throttle.
  *
- * Fail-soft in every direction, exactly like the detail path: an unreachable, slow or
- * partially-failing bridge yields fewer (or no) entries and never an error. Only proposals still
- * in `AWAITING_CUSTOMER` are returned — an already-answered one is not something to nudge about.
+ * Returns the refreshed rows (by id) and the proposals currently waiting on the customer, for the
+ * "action needed" badge. Fail-soft in every direction: an unreachable, slow or partially-failing
+ * bridge yields fewer (or no) entries and never an error.
  */
-async function loadPartialFulfilmentsForOrderList(
+async function reconcileOrdersForList(
   orders: Array<{ id: string; status: OrderStatus; inventorySalesOrderId: string | null }>,
-): Promise<Map<string, InventoryPartialFulfilment>> {
+): Promise<{
+  refreshed: Map<string, OrderWithRelations>
+  awaiting: Map<string, InventoryPartialFulfilment>
+}> {
+  const refreshed = new Map<string, OrderWithRelations>()
   const awaiting = new Map<string, InventoryPartialFulfilment>()
 
-  const candidates = orders
-    .filter((order) => order.status === 'PENDING_CONFIRMATION' && Boolean(order.inventorySalesOrderId))
-    .slice(0, ORDER_LIST_PARTIAL_FULFILMENT_MAX_LOOKUPS)
+  const live = orders
+    .filter((order) => !TERMINAL_ORDER_STATUSES.has(order.status) && Boolean(order.inventorySalesOrderId))
+    .slice(0, ORDER_LIST_RECONCILE_MAX_LOOKUPS)
 
-  if (candidates.length === 0) {
-    return awaiting
+  if (live.length === 0) {
+    return { refreshed, awaiting }
   }
 
-  const lookups = candidates.map(async (order) => {
-    try {
-      const bridgeStatus = await getInventorySalesOrderStatus(order.id)
+  const work = (async () => {
+    const due: string[] = []
 
-      if (bridgeStatus.partialFulfilment?.state === 'AWAITING_CUSTOMER') {
-        awaiting.set(order.id, bridgeStatus.partialFulfilment)
+    for (const order of live) {
+      if (order.status === 'PENDING_CONFIRMATION') {
+        due.push(order.id)
+        continue
       }
-    } catch (error) {
-      console.warn(
-        `[NearKart] Could not check order ${order.id} for a pending shop proposal while building the orders list:`,
-        error instanceof Error ? error.message : error,
-      )
+
+      try {
+        if (await kvSetNx(`order-list-refresh:${order.id}`, '1', ORDER_LIST_RECONCILE_MIN_INTERVAL_SECONDS)) {
+          due.push(order.id)
+        }
+      } catch {
+        due.push(order.id)
+      }
     }
+
+    if (due.length === 0) {
+      return
+    }
+
+    const rows = await prisma.order.findMany({
+      where: { id: { in: due } },
+      include: { items: true, shop: true, review: true },
+    })
+
+    await Promise.allSettled(
+      rows.map(async (row) => {
+        const result = await reconcileOrderWithInventory(row)
+        refreshed.set(row.id, result.order)
+
+        if (result.partialFulfilment?.state === 'AWAITING_CUSTOMER') {
+          awaiting.set(row.id, result.partialFulfilment)
+        }
+      }),
+    )
+  })().catch((error) => {
+    console.warn(
+      '[NearKart] Could not reconcile the orders list with the shop side:',
+      error instanceof Error ? error.message : error,
+    )
   })
 
-  // Whatever has landed by the deadline is what the list shows. The stragglers keep running
-  // harmlessly (each already swallows its own errors) and simply miss this response.
+  // Whatever has landed by the deadline is what the list shows. Stragglers keep running harmlessly
+  // (each swallows its own errors, and what they write is picked up by the next load).
   await Promise.race([
-    Promise.allSettled(lookups),
+    work,
     new Promise<void>((resolve) => {
-      setTimeout(resolve, ORDER_LIST_PARTIAL_FULFILMENT_BUDGET_MS).unref?.()
+      setTimeout(resolve, ORDER_LIST_RECONCILE_BUDGET_MS).unref?.()
     }),
   ])
 
-  return awaiting
+  return { refreshed: new Map(refreshed), awaiting: new Map(awaiting) }
 }
 
 export {
@@ -2380,7 +2617,7 @@ export {
   cancelOrder,
   createOrder,
   getOrderById,
-  loadPartialFulfilmentsForOrderList,
+  reconcileOrdersForList,
   reconcileFailedInventorySyncs,
   respondToPartialFulfilment,
 }

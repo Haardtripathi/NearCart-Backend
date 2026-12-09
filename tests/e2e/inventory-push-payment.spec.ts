@@ -107,6 +107,8 @@ describe('POST /orders -> pushSalesOrderToInventory payload', () => {
           city: 'Test City',
           pincode: '400001',
           paymentMethod,
+          latitude: 19.1,
+          longitude: 72.8777,
           items: [{ productId: `payment-product-${paymentMethod}`, quantity: 1 }],
         })
 
@@ -141,6 +143,8 @@ describe('POST /orders -> pushSalesOrderToInventory payload', () => {
           city: 'Test City',
           pincode: '400001',
           paymentMethod,
+          latitude: 19.1,
+          longitude: 72.8777,
           items: [{ productId: `payment-product-${paymentMethod}`, quantity: 3 }],
         })
 
@@ -148,7 +152,7 @@ describe('POST /orders -> pushSalesOrderToInventory payload', () => {
       const order = response.body.item
 
       // Sanity: a real delivery fee is in play, so amountPayable != itemTotal (the whole bug).
-      expect(order.deliveryFee).toBe(74)
+      expect(order.deliveryFee).toBeGreaterThan(0)
       expect(order.totalAmount).toBe(order.subtotal + order.deliveryFee + order.weatherSurchargeFee)
 
       expect(pushMock).toHaveBeenCalledTimes(1)

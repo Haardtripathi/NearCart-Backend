@@ -132,6 +132,9 @@ interface InventoryAvailabilityResponse {
     mrp: number | null
     stockStatus: 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK'
     status: 'VALID' | 'NOT_FOUND' | 'OUT_OF_STOCK' | 'INSUFFICIENT_STOCK'
+    // 'VARIANT_UNAVAILABLE' = the cart named a product option (size/pack) the shop no longer
+    // sells. Older Inventory builds silently swapped in the default variant instead.
+    code?: string
     reason: string | null
     product?: InventoryCatalogItem
   }>
@@ -191,13 +194,32 @@ function buildInventoryUrl(
   return url.toString()
 }
 
-async function readInventoryError(response: Response): Promise<string> {
+async function readInventoryError(
+  response: Response,
+): Promise<{ message: string; errors: unknown }> {
   try {
-    const payload = (await response.json()) as Partial<InventoryApiEnvelope<unknown>>
-    return payload.message || `Inventory service request failed with ${response.status}.`
+    const payload = (await response.json()) as Partial<InventoryApiEnvelope<unknown>> & {
+      errors?: unknown
+    }
+    return {
+      message: payload.message || `Inventory service request failed with ${response.status}.`,
+      errors: payload.errors,
+    }
   } catch {
-    return `Inventory service request failed with ${response.status}.`
+    return { message: `Inventory service request failed with ${response.status}.`, errors: undefined }
   }
+}
+
+/**
+ * The structured `errors` block of a bridge 4xx (e.g. a refused cancel's
+ * `{ status: "CONFIRMED" }`). Kept off `details` on purpose: `details` is echoed to API clients,
+ * and Inventory's internals are not this app's customers' business.
+ */
+function getInventoryUpstreamErrors(error: unknown): Record<string, unknown> | null {
+  const value = (error as { upstreamErrors?: unknown } | null)?.upstreamErrors
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
 }
 
 async function inventoryRequest<T>(
@@ -227,7 +249,7 @@ async function inventoryRequest<T>(
     })
 
     if (!response.ok) {
-      const message = await readInventoryError(response)
+      const { message, errors: upstreamErrors } = await readInventoryError(response)
 
       // Bug found via live cross-repo testing 2026-08-09: when a shop's mapped
       // NearCart-Inventory organization/branch is not `ACTIVE` (e.g. suspended — see
@@ -265,7 +287,13 @@ async function inventoryRequest<T>(
       // 502 here, since NearCart shouldn't forward Inventory's own internal error details to its
       // customers.
       if (response.status >= 400 && response.status < 500) {
-        throw createHttpError(response.status, message)
+        const httpError = createHttpError(response.status, message)
+
+        if (upstreamErrors !== undefined) {
+          Object.defineProperty(httpError, 'upstreamErrors', { value: upstreamErrors, enumerable: false })
+        }
+
+        throw httpError
       }
 
       throw createHttpError(502, message)
@@ -648,10 +676,18 @@ interface CancelSalesOrderResponse {
 async function cancelSalesOrderInInventory(input: {
   organizationId: string
   externalOrderId: string
+  /**
+   * `CUSTOMER` (default): a customer pressing cancel — Inventory only allows it while the order is
+   * still pending and answers 409 with the current status otherwise (`upstreamErrors.status`).
+   * `SYNC_RETRY`: the retry sweep re-sending a customer cancel this app already accepted (and told
+   * the customer about) while the order was pending; it must land even if the shop has confirmed
+   * since. No other caller may use it.
+   */
+  reason?: 'CUSTOMER' | 'SYNC_RETRY'
 }): Promise<CancelSalesOrderResponse> {
   return inventoryRequest<CancelSalesOrderResponse>(
     `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/sales-orders/by-external/${input.externalOrderId}/cancel`,
-    { method: 'PATCH' },
+    { method: 'PATCH', body: { reason: input.reason ?? 'CUSTOMER' } },
   )
 }
 
@@ -700,6 +736,7 @@ async function sendInventoryShopOpenReminder(input: {
 
 export {
   cancelSalesOrderInInventory,
+  getInventoryUpstreamErrors,
   checkInventoryAvailability,
   getInventoryActiveOrderCount,
   getInventoryBridgeMeta,

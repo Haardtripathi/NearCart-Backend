@@ -30,7 +30,7 @@ import type { Shop } from '@prisma/client'
 
 import env from '../config/env'
 import prisma from '../lib/prisma'
-import { computeDeliveryFee, haversineDistanceKm } from '../utils/geo'
+import { computeDeliveryFee, effectiveServiceRadiusKm, haversineDistanceKm } from '../utils/geo'
 
 /**
  * Hard ceiling on how many shops one basket may be priced as a cluster. Two reasons, one product
@@ -606,7 +606,7 @@ function isWithinServiceArea(
     return true
   }
 
-  const allowedRadiusKm = shop.serviceRadiusKm ?? env.defaultServiceRadiusKm
+  const allowedRadiusKm = effectiveServiceRadiusKm(shop)
   const distanceKm = haversineDistanceKm(
     shop.latitude as number,
     shop.longitude as number,

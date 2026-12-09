@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import env from '../config/env'
+
 const optionalTrimmedString = z
   .string()
   .trim()
@@ -72,7 +74,14 @@ const createShopSchema = z.object({
   minimumOrderAmount: z.number().int().min(0).optional(),
   deliveryFeeDefault: z.number().int().min(0).optional(),
   estimatedDeliveryMinutes: z.number().int().min(0).optional().nullable(),
-  serviceRadiusKm: z.number().finite().min(0).optional().nullable(),
+  // Product decision 2026-12-09: a shop may widen the default delivery radius, never narrow it.
+  // null/absent = the default.
+  serviceRadiusKm: z
+    .number()
+    .finite()
+    .min(env.defaultServiceRadiusKm, `Delivery radius can't be smaller than the ${env.defaultServiceRadiusKm} km default — leave it empty to use the default`)
+    .optional()
+    .nullable(),
 })
 
 const updateShopSchema = createShopSchema

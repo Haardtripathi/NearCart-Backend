@@ -116,6 +116,19 @@ function computeDeliveryFee(distanceKm: number): number {
 }
 
 /**
+ * The radius a shop actually serves. Product decision 2026-12-09: a shop may only widen the 3 km
+ * default (`DEFAULT_SERVICE_RADIUS_KM`), never narrow it — a stored smaller value (written before
+ * that rule, or by a direct DB edit) is treated as the default. Every radius check goes through
+ * this one function so browse, basket pricing and checkout can't disagree.
+ */
+function effectiveServiceRadiusKm(shop: { serviceRadiusKm?: number | null }): number {
+  const configured = shop.serviceRadiusKm
+  return configured != null && Number.isFinite(configured)
+    ? Math.max(configured, env.defaultServiceRadiusKm)
+    : env.defaultServiceRadiusKm
+}
+
+/**
  * Service-area gating: rejects checkout (or, since the cart/validate-vs-checkout mismatch fix,
  * cart validation) when the delivery location is farther from the shop than its configured
  * service radius.
@@ -150,7 +163,7 @@ function assertWithinServiceArea(
     return
   }
 
-  const allowedRadiusKm = shop.serviceRadiusKm ?? env.defaultServiceRadiusKm
+  const allowedRadiusKm = effectiveServiceRadiusKm(shop)
   const distanceKm = haversineDistanceKm(
     shop.latitude,
     shop.longitude,
@@ -170,5 +183,11 @@ function assertWithinServiceArea(
   }
 }
 
-export { assertWithinServiceArea, buildBoundingBox, computeDeliveryFee, haversineDistanceKm }
+export {
+  assertWithinServiceArea,
+  buildBoundingBox,
+  computeDeliveryFee,
+  effectiveServiceRadiusKm,
+  haversineDistanceKm,
+}
 export type { BoundingBox }

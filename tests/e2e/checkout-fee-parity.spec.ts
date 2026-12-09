@@ -79,7 +79,7 @@ describe('checkout fee parity: POST /public/cart/validate vs POST /orders', () =
     expect(validateSummary.deliveryFee).toBeGreaterThan(0)
   })
 
-  it('still agrees when coordinates are omitted on both calls (both fall back to the same flat deliveryFeeDefault)', async () => {
+  it('cart preview falls back to the flat fee without coordinates, but checkout refuses to place an unpinned order', async () => {
     const shop = await createApprovedShop({
       latitude: SHOP_LATITUDE,
       longitude: SHOP_LONGITUDE,
@@ -111,10 +111,9 @@ describe('checkout fee parity: POST /public/cart/validate vs POST /orders', () =
         items,
       })
 
-    expect(checkoutResponse.status).toBe(201)
-    expect(checkoutResponse.body.item.deliveryFee).toBe(61)
-    expect(checkoutResponse.body.item.deliveryFee).toBe(
-      validateResponse.body.item.summary.deliveryFee,
-    )
+    // Product decision 2026-12-09: no pin, no order — an unpinned address could otherwise bypass
+    // the 3 km service-radius rule entirely.
+    expect(checkoutResponse.status).toBe(400)
+    expect(checkoutResponse.body.details?.code).toBe('DELIVERY_LOCATION_REQUIRED')
   })
 })

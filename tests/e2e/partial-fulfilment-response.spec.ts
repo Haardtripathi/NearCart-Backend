@@ -82,6 +82,8 @@ async function placeOrder(options: { couponCode?: string } = {}): Promise<Placed
       city: 'Test City',
       pincode: '400001',
       paymentMethod: 'COD',
+      latitude: 23.03,
+      longitude: 72.56,
       ...(options.couponCode ? { couponCode: options.couponCode } : {}),
       items: [
         { productId: `pf-a-${suffix}`, quantity: 4 },

@@ -65,6 +65,8 @@ async function placeOrder(): Promise<{ id: string; accessToken: string }> {
       city: 'Test City',
       pincode: '400001',
       paymentMethod: 'COD',
+      latitude: 23.03,
+      longitude: 72.56,
       items: [{ productId: `ce-${suffix}`, quantity: 1 }],
     })
 
@@ -164,6 +166,8 @@ describe('POST /orders — the shop system refuses the push outright', () => {
         city: 'Test City',
         pincode: '400001',
         paymentMethod: 'COD',
+        latitude: 23.03,
+        longitude: 72.56,
         items: [{ productId: `refused-${Math.random().toString(36).slice(2, 8)}`, quantity: 1 }],
       })
 

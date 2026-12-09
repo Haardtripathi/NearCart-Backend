@@ -66,6 +66,15 @@ function createInventoryClientMock() {
       cancelledAt: new Date().toISOString(),
     })),
 
+    // Pure helper, mirrored from the real module so a test can throw an error carrying
+    // `upstreamErrors` (a bridge 409's `{ status }`) and have the service read it.
+    getInventoryUpstreamErrors: (error: unknown) => {
+      const value = (error as { upstreamErrors?: unknown } | null)?.upstreamErrors
+      return value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null
+    },
+
     getInventoryActiveOrderCount: vi.fn(async () => ({ activeOrderCount: 0 })),
 
     getInventoryBridgeMeta: vi.fn(() => ({

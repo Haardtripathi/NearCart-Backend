@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 
 import prisma from '../lib/prisma'
-import { loadPartialFulfilmentsForOrderList } from './orders.service'
+import { reconcileOrdersForList } from './orders.service'
 import { buildMeta } from '../utils/response'
 import {
   mapAddress,
@@ -389,6 +389,24 @@ const ORDER_PREVIEW_SELECT = {
   inventorySalesOrderId: true,
 } satisfies Prisma.OrderSelect
 
+/** Overlays what a reconcile may have changed onto a list row (same select shape as before). */
+function withRefreshedFields<T extends { status: unknown; paymentStatus: unknown; totalAmount: unknown; deliveredAt: unknown }>(
+  row: T,
+  refreshed: { status: T['status']; paymentStatus: T['paymentStatus']; totalAmount: T['totalAmount']; deliveredAt: T['deliveredAt'] } | undefined,
+): T {
+  if (!refreshed) {
+    return row
+  }
+
+  return {
+    ...row,
+    status: refreshed.status,
+    paymentStatus: refreshed.paymentStatus,
+    totalAmount: refreshed.totalAmount,
+    deliveredAt: refreshed.deliveredAt,
+  }
+}
+
 async function listCustomerOrders(
   userId: string,
   pagination?: { page?: number | null; limit?: number | null },
@@ -416,15 +434,15 @@ async function listCustomerOrders(
     prisma.order.count({ where: { customerUserId: userId } }),
   ])
 
-  // "Action needed — the shop can only supply some of this order." Surfaced on the list as well
-  // as the detail screen so a customer doesn't have to open an order to discover it is blocked on
-  // them. Bounded and fail-soft (see `loadPartialFulfilmentsForOrderList`): a slow or unreachable
-  // bridge costs the badge, never the list.
-  const awaitingResponse = await loadPartialFulfilmentsForOrderList(orders)
+  // Live orders are reconciled with the shop's side first, so a lost webhook doesn't leave a
+  // stale status here, and "Action needed — the shop can only supply some of this order" is
+  // surfaced on the list as well as the detail screen. Bounded and fail-soft (see
+  // `reconcileOrdersForList`): a slow or unreachable bridge costs freshness, never the list.
+  const { refreshed, awaiting: awaitingResponse } = await reconcileOrdersForList(orders)
 
   return {
     items: orders.map((order) => ({
-      ...mapOrderPreview(order),
+      ...mapOrderPreview(withRefreshedFields(order, refreshed.get(order.id))),
       // null for everything that isn't waiting on the customer right now — including orders that
       // weren't checked at all because they were outside the lookup budget.
       partialFulfilment: awaitingResponse.get(order.id) ?? null,
