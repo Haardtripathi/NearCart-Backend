@@ -413,7 +413,9 @@ async function resolveCheckoutGroupId(input: {
   }
   if (input.clientGroupId) {
     // Namespaced per customer so one customer can never join another's group by reusing an id.
-    return `${input.customerUserId.slice(-8)}-${input.clientGroupId}`.slice(0, 80)
+    // Capped at 64: NearCart-Inventory's bridge schema rejects a longer `delivery.checkoutGroupId`
+    // with a 400, and the client part alone may be up to 64 chars (orders.validation.ts).
+    return `${input.customerUserId.slice(-8)}-${input.clientGroupId}`.slice(0, 64)
   }
 
   const recent = await prisma.order.findFirst({
@@ -658,6 +660,16 @@ async function createOrderLocked(
     shop,
   )
 
+  if (orderWithSyncState.status === 'CANCELLED') {
+    // The shop's system refused the order outright (see `syncOrderToInventoryBridge`). Tell the
+    // customer now, at checkout, instead of handing back a "placed" order that can never move.
+    throw createHttpError(
+      409,
+      `${shop.name} couldn't accept this order right now — some items may no longer be available. Please review your cart and try again.`,
+      { code: 'SHOP_REFUSED_ORDER', orderId: orderWithSyncState.id },
+    )
+  }
+
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(createdOrder.id)
 
   return { ...mapOrder(orderWithSyncState), loyaltyRedemption }
@@ -790,6 +802,37 @@ async function syncOrderToInventoryBridge(
     })
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Unknown error'
+    const status = (error as { status?: number }).status
+
+    // A definitive refusal (the shop's side validated the order and said no — e.g. its branch
+    // stopped accepting orders, or an item vanished from its catalog between the availability
+    // check and this push) used to be recorded exactly like a timeout: `FAILED`, retried every 5
+    // minutes forever with the same answer, while the customer's order sat at
+    // PENDING_CONFIRMATION indefinitely — no SalesOrder exists, so the shop's confirmation-deadline
+    // auto-cancel can never reach it either. A 4xx is an answer, not an outage: close the order.
+    if (status === 400 || status === 404 || status === 409 || status === 422) {
+      console.error(
+        `[NearKart] The inventory bridge refused order ${createdOrder.orderNumber} (${status}); cancelling it:`,
+        message,
+      )
+
+      const refused = await prisma.order.updateMany({
+        where: { id: createdOrder.id, status: 'PENDING_CONFIRMATION' },
+        data: {
+          status: 'CANCELLED',
+          inventorySyncStatus: 'NOT_APPLICABLE',
+          inventorySyncError: `Refused by the shop's system: ${message}`.slice(0, 500),
+          inventoryLastSyncedAt: new Date(),
+        },
+      })
+
+      if (refused.count > 0) {
+        return prisma.order.findUniqueOrThrow({
+          where: { id: createdOrder.id },
+          include: { items: true },
+        })
+      }
+    }
 
     console.error(
       `[NearKart] Failed to push order ${createdOrder.orderNumber} into the inventory bridge (order was still created locally):`,
@@ -872,6 +915,19 @@ async function reconcileFailedInventorySyncs(): Promise<{
 
       if (result.inventorySyncStatus === 'SYNCED') {
         pushed += 1
+      } else if (result.status === 'CANCELLED') {
+        // Definitively refused by the shop's system — the customer must hear about it, otherwise
+        // the order just silently flips to cancelled in their history.
+        pushFailed += 1
+
+        if (order.customerUserId) {
+          await sendPushToCustomer(order.customerUserId, {
+            title: 'Order cancelled',
+            body: `${order.shopName} couldn't accept your order, so it has been cancelled. Nothing will be charged.`,
+            data: { orderId: order.id, eventType: 'CANCELLED' },
+            channelId: 'order_alert',
+          }).catch(() => undefined)
+        }
       } else {
         pushFailed += 1
       }

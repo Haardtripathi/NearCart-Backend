@@ -100,7 +100,7 @@ describe('POST /orders/:orderId/cancel — bridge edge cases', () => {
   })
 
   it('treats a 404 for a never-landed push as nothing to cancel, and the sweep leaves it alone', async () => {
-    pushMock.mockRejectedValueOnce(createHttpError(400, 'Product not found in catalog'))
+    pushMock.mockRejectedValueOnce(createHttpError(502, 'Inventory service is unavailable'))
     const order = await placeOrder()
 
     cancelMock.mockRejectedValueOnce(createHttpError(404, 'No sales order found for this externalOrderId'))
@@ -145,6 +145,42 @@ describe('POST /orders/:orderId/cancel — bridge edge cases', () => {
     expect(response.body.message).toMatch(/rejected/i)
     const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
     expect(stored.status).toBe('REJECTED')
+  })
+})
+
+describe('POST /orders — the shop system refuses the push outright', () => {
+  it('cancels the order and tells the customer at checkout instead of leaving it pending forever', async () => {
+    const fixture = await getFixture()
+    pushMock.mockRejectedValueOnce(createHttpError(400, 'This branch is not currently accepting orders'))
+
+    const response = await request(app)
+      .post('/api/orders')
+      .set('Authorization', `Bearer ${fixture.accessToken}`)
+      .send({
+        shopId: fixture.shopId,
+        customerName: 'Refused Customer',
+        customerPhone: '9998887766',
+        deliveryAddressLine1: '1 Cancel Street',
+        city: 'Test City',
+        pincode: '400001',
+        paymentMethod: 'COD',
+        items: [{ productId: `refused-${Math.random().toString(36).slice(2, 8)}`, quantity: 1 }],
+      })
+
+    expect(response.status).toBe(409)
+    expect(response.body.message).toMatch(/couldn't accept this order/i)
+
+    const orderId = response.body.details?.orderId ?? response.body.orderId
+    const stored = orderId
+      ? await prisma.order.findUniqueOrThrow({ where: { id: orderId } })
+      : await prisma.order.findFirstOrThrow({ where: { customerName: 'Refused Customer' }, orderBy: { placedAt: 'desc' } })
+    expect(stored.status).toBe('CANCELLED')
+    expect(stored.inventorySyncStatus).toBe('NOT_APPLICABLE')
+
+    // Nothing left for the retry sweep to keep hammering the bridge with.
+    pushMock.mockClear()
+    await reconcileFailedInventorySyncs()
+    expect(pushMock.mock.calls.some(([input]) => input.externalOrderId === stored.id)).toBe(false)
   })
 })
 
