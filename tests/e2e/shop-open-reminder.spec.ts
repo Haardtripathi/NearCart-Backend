@@ -8,6 +8,8 @@ import { randomUUID } from 'node:crypto'
 
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { kvDel } from '../../src/lib/kvStore'
+
 import prisma from '../../src/lib/prisma'
 import { createApprovedShop } from '../helpers/fixtures'
 
@@ -62,5 +64,28 @@ describe('shop-open reminder sweep', () => {
     sendReminder.mockClear()
     await sendShopOpenReminders()
     expect(callsFor(organizationId)).toHaveLength(0)
+  })
+  it('does not remind a shop twice in one day after a restart wipes the in-memory claim (no Redis)', async () => {
+    const organizationId = `org-${randomUUID()}`
+    const shop = await createApprovedShop()
+    await prisma.shop.update({
+      where: { id: shop.shopId },
+      data: { inventoryOrganizationId: organizationId, inventoryBranchId: null, todayStatusUpdatedAt: null, isOpenToday: null },
+    })
+
+    sendReminder.mockResolvedValue({ organizationId, notified: true })
+    await sendShopOpenReminders()
+    expect(callsFor(organizationId)).toHaveLength(1)
+
+    // Simulate the process restarting: the kv claim (process memory without Redis) is gone.
+    const dayKey = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+    await kvDel(`shop-open-reminder:${shop.shopId}:${dayKey}`)
+
+    sendReminder.mockClear()
+    await sendShopOpenReminders()
+    expect(callsFor(organizationId)).toHaveLength(0)
+    expect(
+      await prisma.auditLog.count({ where: { entityType: 'SHOP_OPEN_REMINDER', entityId: `${shop.shopId}:${dayKey}` } }),
+    ).toBe(1)
   })
 })

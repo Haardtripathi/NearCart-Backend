@@ -57,6 +57,32 @@ function reminderKey(shopId: string, dayKey: string): string {
 }
 
 /**
+ * Durable record of "this shop was reminded on this local day", kept as an AuditLog row
+ * (entityType SHOP_OPEN_REMINDER, entityId `<shopId>:<dayKey>`, indexed) so no schema change is
+ * needed. The kv claim alone lives in process memory when Redis isn't configured, so a restart
+ * between 06:00 and 11:00 used to forget every claim and remind every unconfirmed shop again.
+ * Written only after a successful send — a failed send stays retryable.
+ */
+const REMINDER_AUDIT_ENTITY = 'SHOP_OPEN_REMINDER'
+const REMINDER_AUDIT_ACTION = 'SHOP_OPEN_REMINDER_SENT'
+
+function reminderAuditId(shopId: string, dayKey: string): string {
+  return `${shopId}:${dayKey}`
+}
+
+async function findAlreadyRemindedShopIds(shops: UnconfirmedShop[], dayKey: string): Promise<Set<string>> {
+  const rows = await prisma.auditLog.findMany({
+    where: {
+      entityType: REMINDER_AUDIT_ENTITY,
+      entityId: { in: shops.map((shop) => reminderAuditId(shop.id, dayKey)) },
+    },
+    select: { entityId: true },
+  })
+  const reminded = new Set(rows.map((row) => row.entityId))
+  return new Set(shops.filter((shop) => reminded.has(reminderAuditId(shop.id, dayKey))).map((shop) => shop.id))
+}
+
+/**
  * Reminds one Inventory organization about all of its unconfirmed shops in ONE bridge call.
  *
  * Audit 2026-12-09: this used to be one call per shop, and the Inventory side pushed every call to
@@ -64,7 +90,8 @@ function reminderKey(shopId: string, dayKey: string): string {
  * cashier scoped to one branch got the other branches' too. Now the branches are named and the
  * Inventory side picks the managers who can act on them, one push each.
  *
- * Each shop is still claimed once per local day (`kvSetNx`, Redis-backed when configured), but a
+ * Each shop is still claimed once per local day (`kvSetNx`, Redis-backed when configured, plus the
+ * durable AuditLog record above so the claim survives a restart without Redis), but a
  * claim is RELEASED again when the bridge call fails — previously the key was written before the
  * send, so a single failed call (Inventory restarting, a timeout) silently cancelled that shop's
  * reminder for the rest of the day despite the "retried on the next tick" promise below.
@@ -74,8 +101,12 @@ async function remindOneOrganization(
   shops: UnconfirmedShop[],
   dayKey: string,
 ): Promise<number> {
+  const alreadyReminded = await findAlreadyRemindedShopIds(shops, dayKey)
   const claimed: UnconfirmedShop[] = []
   for (const shop of shops) {
+    if (alreadyReminded.has(shop.id)) {
+      continue
+    }
     if (await kvSetNx(reminderKey(shop.id, dayKey), '1', 20 * 60 * 60)) {
       claimed.push(shop)
     }
@@ -95,6 +126,24 @@ async function remindOneOrganization(
   } catch (error) {
     await Promise.all(claimed.map((shop) => kvDel(reminderKey(shop.id, dayKey)).catch(() => undefined)))
     throw error
+  }
+
+  try {
+    await prisma.auditLog.createMany({
+      data: claimed.map((shop) => ({
+        actorId: null,
+        actorType: 'SYSTEM',
+        action: REMINDER_AUDIT_ACTION,
+        entityType: REMINDER_AUDIT_ENTITY,
+        entityId: reminderAuditId(shop.id, dayKey),
+      })),
+    })
+  } catch (error) {
+    // The reminder went out; losing the durable record only risks one repeat after a restart.
+    console.warn(
+      '[shop-open-reminder] Could not record sent reminders',
+      error instanceof Error ? error.message : error,
+    )
   }
 
   return claimed.length
