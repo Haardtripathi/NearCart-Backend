@@ -688,10 +688,13 @@ async function getInventoryActiveOrderCount(input: {
  */
 async function sendInventoryShopOpenReminder(input: {
   organizationId: string
+  /** The unconfirmed shops' branches; omitted = the whole organization. Only ids are sent, so
+   *  this still can't carry arbitrary text. */
+  branchIds?: string[] | undefined
 }): Promise<{ organizationId: string; notified: boolean }> {
   return inventoryRequest<{ organizationId: string; notified: boolean }>(
     `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/shop-open-reminder`,
-    { method: 'POST' },
+    { method: 'POST', body: input.branchIds?.length ? { branchIds: input.branchIds } : {} },
   )
 }
 

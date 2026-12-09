@@ -1,5 +1,5 @@
 import prisma from '../lib/prisma'
-import { kvSetNx } from '../lib/kvStore'
+import { kvDel, kvSetNx } from '../lib/kvStore'
 import { sendInventoryShopOpenReminder } from './inventory-client.service'
 import { PUBLIC_SHOP_WHERE } from './public-storefront.service'
 
@@ -45,38 +45,65 @@ function startOfShopLocalDay(now: Date): Date {
   return new Date(`${dayKey}T00:00:00+05:30`)
 }
 
-async function remindOneShop(shop: {
+interface UnconfirmedShop {
   id: string
   name: string
   inventoryOrganizationId: string | null
-}, dayKey: string): Promise<boolean> {
-  if (!shop.inventoryOrganizationId) {
-    return false
+  inventoryBranchId: string | null
+}
+
+function reminderKey(shopId: string, dayKey: string): string {
+  return `shop-open-reminder:${shopId}:${dayKey}`
+}
+
+/**
+ * Reminds one Inventory organization about all of its unconfirmed shops in ONE bridge call.
+ *
+ * Audit 2026-12-09: this used to be one call per shop, and the Inventory side pushed every call to
+ * every member of the org — so an owner with three branch shops got three identical pushes, and a
+ * cashier scoped to one branch got the other branches' too. Now the branches are named and the
+ * Inventory side picks the managers who can act on them, one push each.
+ *
+ * Each shop is still claimed once per local day (`kvSetNx`, Redis-backed when configured), but a
+ * claim is RELEASED again when the bridge call fails — previously the key was written before the
+ * send, so a single failed call (Inventory restarting, a timeout) silently cancelled that shop's
+ * reminder for the rest of the day despite the "retried on the next tick" promise below.
+ */
+async function remindOneOrganization(
+  organizationId: string,
+  shops: UnconfirmedShop[],
+  dayKey: string,
+): Promise<number> {
+  const claimed: UnconfirmedShop[] = []
+  for (const shop of shops) {
+    if (await kvSetNx(reminderKey(shop.id, dayKey), '1', 20 * 60 * 60)) {
+      claimed.push(shop)
+    }
   }
 
-  // Once per shop per local day, whoever gets there first. `kvSetNx` is the same primitive the
-  // coupon and refresh-token paths use, so with Redis configured this holds across instances;
-  // without it, it still de-duplicates within this process. A reminder is not worth a second
-  // round trip to verify, so a duplicate on a multi-instance deploy with no Redis is acceptable —
-  // a MISSED reminder is the failure that matters, and the key is only written after a send.
-  const claimed = await kvSetNx(
-    `shop-open-reminder:${shop.id}:${dayKey}`,
-    '1',
-    20 * 60 * 60,
-  )
-
-  if (!claimed) {
-    return false
+  if (claimed.length === 0) {
+    return 0
   }
 
-  await sendInventoryShopOpenReminder({ organizationId: shop.inventoryOrganizationId })
-  return true
+  // A shop linked to the whole org (no branch) concerns everyone, so no branch narrowing.
+  const branchIds = claimed.some((shop) => !shop.inventoryBranchId)
+    ? undefined
+    : [...new Set(claimed.map((shop) => shop.inventoryBranchId as string))]
+
+  try {
+    await sendInventoryShopOpenReminder({ organizationId, branchIds })
+  } catch (error) {
+    await Promise.all(claimed.map((shop) => kvDel(reminderKey(shop.id, dayKey)).catch(() => undefined)))
+    throw error
+  }
+
+  return claimed.length
 }
 
 /**
  * Finds every listed shop that hasn't confirmed today and asks its back office to nudge the
- * staff. Never throws: a shop whose bridge call fails is skipped and retried on the next tick,
- * because a reminder that fails must not stop the rest of the batch going out.
+ * managers. Never throws: an organization whose bridge call fails is skipped and retried on the
+ * next tick, because a reminder that fails must not stop the rest of the batch going out.
  */
 async function sendShopOpenReminders(): Promise<{ considered: number; reminded: number }> {
   const now = new Date()
@@ -92,22 +119,28 @@ async function sendShopOpenReminders(): Promise<{ considered: number; reminded: 
         { todayStatusUpdatedAt: { lt: startOfToday } },
       ],
     },
-    select: { id: true, name: true, inventoryOrganizationId: true },
+    select: { id: true, name: true, inventoryOrganizationId: true, inventoryBranchId: true },
+    orderBy: { id: 'asc' },
     take: REMINDER_BATCH_SIZE,
   })
 
+  const byOrganization = new Map<string, UnconfirmedShop[]>()
+  for (const shop of shops) {
+    const organizationId = shop.inventoryOrganizationId as string
+    byOrganization.set(organizationId, [...(byOrganization.get(organizationId) ?? []), shop])
+  }
+
   let reminded = 0
-  const queue = [...shops]
+  const queue = [...byOrganization.entries()]
 
   const workers = Array.from({ length: Math.min(REMINDER_CONCURRENCY, queue.length) }, async () => {
-    for (let shop = queue.shift(); shop; shop = queue.shift()) {
+    for (let entry = queue.shift(); entry; entry = queue.shift()) {
+      const [organizationId, orgShops] = entry
       try {
-        if (await remindOneShop(shop, dayKey)) {
-          reminded += 1
-        }
+        reminded += await remindOneOrganization(organizationId, orgShops, dayKey)
       } catch (error) {
         console.warn(
-          `[shop-open-reminder] Could not remind ${shop.name} (${shop.id})`,
+          `[shop-open-reminder] Could not remind ${orgShops.map((shop) => shop.name).join(', ')} (org ${organizationId})`,
           error instanceof Error ? error.message : error,
         )
       }
