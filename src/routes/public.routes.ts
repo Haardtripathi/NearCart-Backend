@@ -16,7 +16,12 @@ import { publicApiRateLimiter } from '../middleware/rateLimit'
 
 const router = Router()
 
-router.use(publicApiRateLimiter)
+// Scoped to /public: this router is mounted path-less on /api (routes/index.ts), so a bare
+// router.use(limiter) ran for EVERY request that reached it — /orders, /shops, /location and the
+// Inventory backend's /internal/order-events webhooks all shared one 120-per-15-min per-IP bucket.
+// Every order-status webhook comes from the one Inventory server IP, so a busy quarter-hour got
+// customer status updates answered 429 (found by the local cross-app E2E run, 2026-12-10).
+router.use('/public', publicApiRateLimiter)
 
 router.get('/public/categories', listPublicShopCategoriesHandler)
 router.get('/public/search', searchPublicCatalogHandler)
