@@ -118,6 +118,24 @@ describe('customer cancel after the shop confirmed', () => {
     expect(stored.acceptedAt).not.toBeNull()
   })
 
+  it('answers with the same code + true status when the confirm webhook already landed', async () => {
+    // Cross-app E2E 2026-12-10: once the CONFIRMED webhook has been applied locally, the refusal
+    // came from the early status check without `details`, so clients got two different shapes
+    // for the same refusal depending only on webhook timing.
+    const order = await placeOrder()
+    await sendEvent({ externalOrderId: order.id, status: 'CONFIRMED', eventType: 'CONFIRMED' }).expect(200)
+    cancelMock.mockClear()
+
+    const response = await request(app)
+      .post(`/api/orders/${order.id}/cancel`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+
+    expect(response.status).toBe(409)
+    expect(response.body.message).toMatch(/accepted by the shop/i)
+    expect(response.body.details).toMatchObject({ code: 'ORDER_NOT_CANCELLABLE', status: 'ACCEPTED' })
+    expect(cancelMock).not.toHaveBeenCalled()
+  })
+
   it('learns the SalesOrder id from the refusal when the checkout push had "failed"', async () => {
     const order = await placeOrder()
     await prisma.order.update({

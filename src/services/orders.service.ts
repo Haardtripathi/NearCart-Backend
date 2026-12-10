@@ -1567,12 +1567,15 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
     // the order's actual current status rather than a fixed phrase, so any future enum value
     // added here degrades gracefully instead of silently going back to a wrong hardcoded string.
 
+    // Same code + true status as the bridge-refusal path below: which of the two paths answers
+    // depends only on whether the shop's webhook has landed yet, so clients must get one shape.
     throw createHttpError(
       409,
       `Order can no longer be cancelled — ${
         reason[reconciledOrder.status] ??
         `it is already ${reconciledOrder.status.replace(/_/g, ' ').toLowerCase()}.`
       }`,
+      { code: 'ORDER_NOT_CANCELLABLE', status: reconciledOrder.status },
     )
   }
 
