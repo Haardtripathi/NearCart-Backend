@@ -34,6 +34,9 @@ const orderEventSchema = z.object({
   // Optional/nullable so payloads from before that sibling repo ships its side of this — or a
   // DELIVERED event where the driver simply didn't capture a photo — still validate cleanly.
   deliveryProofPhotoUrl: z.string().trim().min(1).nullable().optional(),
+  // DRIVER_ACCEPTED: when the driver accepted (ISO). REJECTED: the reason the shop gave.
+  driverAcceptedAt: z.string().trim().min(1).nullable().optional(),
+  rejectionReason: z.string().trim().max(1000).nullable().optional(),
   // The shop's partial-fulfilment proposal, sent on every PARTIAL_* event. Passed through
   // unvalidated on purpose — this is a trusted, shared-secret-authenticated service-to-service
   // call, and the one consumer (`applyInventoryOrderEvent`, for the push body) treats every

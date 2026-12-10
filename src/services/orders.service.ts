@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
-import type { OrderStatus, Shop, UserRole } from '@prisma/client'
+import type { Order, OrderStatus, Shop, UserRole } from '@prisma/client'
 
 import prisma from '../lib/prisma'
 import { kvDel, kvSetNx } from '../lib/kvStore'
@@ -1158,6 +1158,99 @@ function isForwardOrderStatusTransition(current: OrderStatus, next: OrderStatus)
  * fail-soft contract as the status half: an unreachable bridge yields `null` (order renders
  * without the proposal) instead of an error.
  */
+/* Driver acceptance + the shop's rejection reason (2026-12-10). Neither has an Order column and
+ * adding one needs hand-applied DDL on the live Turso DB, so both are kept as AuditLog rows on the
+ * order (indexed by entityType+entityId) — the same storage trick shop-open-reminder uses. */
+const DRIVER_ACCEPTED_AUDIT_ACTION = 'ORDER_DRIVER_ACCEPTED'
+const REJECTION_REASON_AUDIT_ACTION = 'ORDER_REJECTION_REASON'
+
+function parseAuditJson(value: string | null): Record<string, unknown> | null {
+  if (!value) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+async function recordDriverAccepted(
+  orderId: string,
+  driverName: string | null,
+  acceptedAt: string | null | undefined,
+): Promise<void> {
+  await writeAuditLog({
+    actorId: null,
+    actorType: 'INVENTORY',
+    action: DRIVER_ACCEPTED_AUDIT_ACTION,
+    entityType: 'Order',
+    entityId: orderId,
+    after: { driverName, acceptedAt: acceptedAt ?? new Date().toISOString() },
+  })
+}
+
+/**
+ * When the order's CURRENT driver accepted, or null while the offer is unanswered (or there is no
+ * driver). A row only counts if it was written after the current assignment and names the current
+ * driver — an accept by a driver who later declined must not carry over to their replacement.
+ */
+async function findDriverAcceptedAt(
+  order: Pick<Order, 'id' | 'driverName' | 'driverAssignedAt'>,
+): Promise<Date | null> {
+  if (!order.driverName) {
+    return null
+  }
+
+  const rows = await prisma.auditLog.findMany({
+    where: {
+      entityType: 'Order',
+      entityId: order.id,
+      action: DRIVER_ACCEPTED_AUDIT_ACTION,
+      ...(order.driverAssignedAt ? { createdAt: { gte: order.driverAssignedAt } } : {}),
+    },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+  })
+
+  for (const row of rows) {
+    const after = parseAuditJson(row.afterJson)
+    if (after?.driverName && after.driverName !== order.driverName) {
+      continue
+    }
+    const acceptedAt = typeof after?.acceptedAt === 'string' ? new Date(after.acceptedAt) : null
+    return acceptedAt && !Number.isNaN(acceptedAt.getTime()) ? acceptedAt : row.createdAt
+  }
+
+  return null
+}
+
+async function recordRejectionReason(orderId: string, reason: string): Promise<void> {
+  await writeAuditLog({
+    actorId: null,
+    actorType: 'INVENTORY',
+    action: REJECTION_REASON_AUDIT_ACTION,
+    entityType: 'Order',
+    entityId: orderId,
+    after: { reason: reason.trim().slice(0, 1000) },
+  })
+}
+
+/** The reason the shop gave for rejecting this order, or null (not rejected / none given). */
+async function findRejectionReason(order: Pick<Order, 'id' | 'status'>): Promise<string | null> {
+  if (order.status !== 'REJECTED') {
+    return null
+  }
+
+  const row = await prisma.auditLog.findFirst({
+    where: { entityType: 'Order', entityId: order.id, action: REJECTION_REASON_AUDIT_ACTION },
+    orderBy: { createdAt: 'desc' },
+  })
+  const reason = parseAuditJson(row?.afterJson ?? null)?.reason
+  return typeof reason === 'string' && reason.trim() ? reason : null
+}
+
 async function refreshOrderStatusFromInventory(
   order: OrderWithRelations,
 ): Promise<{ order: OrderWithRelations; partialFulfilment: InventoryPartialFulfilment | null }> {
@@ -1296,6 +1389,26 @@ async function applyInventoryStatusSnapshot(
       updateData.driverPhone = null
       updateData.driverVehicleType = null
       updateData.driverAssignedAt = null
+    }
+  }
+
+  // Lost-webhook fallbacks for the two facts kept in AuditLog (see recordDriverAccepted).
+  if (hasForwardStatusMove && mappedStatus === 'REJECTED' && bridgeStatus.rejectionReason?.trim()) {
+    await recordRejectionReason(order.id, bridgeStatus.rejectionReason)
+  }
+
+  const driverAfterPoll =
+    updateData.driverName !== undefined ? (updateData.driverName as string | null) : order.driverName
+  if (bridgeStatus.driverAcceptedAt && driverAfterPoll) {
+    const assignedAfterPoll =
+      updateData.driverAssignedAt !== undefined ? (updateData.driverAssignedAt as Date | null) : order.driverAssignedAt
+    const known = await findDriverAcceptedAt({
+      id: order.id,
+      driverName: driverAfterPoll,
+      driverAssignedAt: assignedAfterPoll,
+    })
+    if (!known) {
+      await recordDriverAccepted(order.id, driverAfterPoll, bridgeStatus.driverAcceptedAt)
     }
   }
 
@@ -1462,7 +1575,21 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
   // `partialFulfilment` is read live from the shop's back office on every fetch and never
   // stored here — the shop owns it, and a stale local copy of "do you approve this?" would be
   // worse than none. Null when there is nothing to review, or when the bridge was unreachable.
-  return { ...mapOrder(refreshedOrder), tracking, loyaltyRedemption, partialFulfilment }
+  const [driverAcceptedAt, rejectionReason] = await Promise.all([
+    findDriverAcceptedAt(refreshedOrder),
+    findRejectionReason(refreshedOrder),
+  ])
+
+  return {
+    ...mapOrder(refreshedOrder),
+    // null with a driverName = the offer is still waiting for the driver's yes ("Finding a
+    // driver…"); a date = "<driver> is on the way". See findDriverAcceptedAt.
+    driverAcceptedAt,
+    rejectionReason,
+    tracking,
+    loyaltyRedemption,
+    partialFulfilment,
+  }
 }
 
 /**
@@ -1687,6 +1814,10 @@ const INVENTORY_ORDER_EVENT_TYPES = [
   'READY',
   'DRIVER_ASSIGNED',
   'DRIVER_UNASSIGNED',
+  // The assigned driver accepted the offer. No status change — it turns the customer's "Finding a
+  // driver…" into "X is on the way" (2026-12-10; the driver's name used to show as soon as an
+  // offer went out, accepted or not).
+  'DRIVER_ACCEPTED',
   'OUT_FOR_DELIVERY',
   'DELIVERED',
   'AUTO_CANCELLED',
@@ -1714,6 +1845,10 @@ interface InventoryOrderEventInput {
   // NearCart-Inventory repo sends it. Optional — see `orderEventSchema` in
   // `internal.controller.ts`.
   deliveryProofPhotoUrl?: string | null
+  /** DRIVER_ACCEPTED: when the driver accepted (ISO). */
+  driverAcceptedAt?: string | null
+  /** REJECTED: the reason the shop gave — shown on the customer's order. */
+  rejectionReason?: string | null
 }
 
 const ORDER_EVENT_NOTIFICATION_COPY: Record<
@@ -1723,9 +1858,14 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
   CONFIRMED: { title: 'Order confirmed', body: 'Your order has been confirmed by the shop.' },
   REJECTED: { title: 'Order declined', body: 'The shop was unable to accept your order.' },
   READY: { title: 'Order ready', body: 'Your order is ready and awaiting a delivery partner.' },
+  // Sent when an offer goes out — the driver has not said yes yet, so don't promise anyone.
   DRIVER_ASSIGNED: {
-    title: 'Delivery partner assigned',
-    body: 'A delivery partner has been assigned to your order.',
+    title: 'Finding a delivery partner',
+    body: "We're finding a delivery partner for your order.",
+  },
+  DRIVER_ACCEPTED: {
+    title: 'Delivery partner on the way',
+    body: 'Your delivery partner is on the way to pick up your order.',
   },
   DRIVER_UNASSIGNED: {
     title: 'Finding a new delivery partner',
@@ -1947,6 +2087,26 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     }
   }
 
+  if (input.eventType === 'REJECTED' && mappedStatus === 'REJECTED' && input.rejectionReason?.trim()) {
+    await recordRejectionReason(order.id, input.rejectionReason)
+  }
+
+  if (input.eventType === 'DRIVER_ACCEPTED') {
+    // The accept can beat a lost DRIVER_ASSIGNED: take the driver's identity from it too.
+    if (input.assignedDriver && input.assignedDriver.fullName !== order.driverName) {
+      await prisma.order.update({
+        where: { id: order.id },
+        data: {
+          driverName: input.assignedDriver.fullName,
+          driverPhone: input.assignedDriver.phone,
+          driverVehicleType: input.assignedDriver.vehicleType,
+          driverAssignedAt: new Date(),
+        },
+      })
+    }
+    await recordDriverAccepted(order.id, input.assignedDriver?.fullName ?? order.driverName, input.driverAcceptedAt)
+  }
+
   // `customerUserId` is nullable (SetNull if the owning User is ever deleted) — there's no
   // device to notify in that case, but the status update above must still happen regardless.
   // Previously this whole function bailed out before the status update whenever
@@ -1958,8 +2118,18 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   const copy = ORDER_EVENT_NOTIFICATION_COPY[input.eventType]
   let body = copy.body
 
-  if (input.eventType === 'DRIVER_ASSIGNED' && input.assignedDriver) {
-    body = `${input.assignedDriver.fullName} (${input.assignedDriver.vehicleType}) has been assigned to your order.`
+  if (input.eventType === 'DRIVER_ASSIGNED') {
+    // An offer, not a yes: no push. The customer hears once the driver accepts (DRIVER_ACCEPTED);
+    // before 2026-12-10 they were told "X has been assigned" for every offer, including ones the
+    // driver then declined or let lapse.
+    return
+  } else if (input.eventType === 'DRIVER_ACCEPTED') {
+    if (!input.assignedDriver) {
+      return
+    }
+    body = `${input.assignedDriver.fullName} is on the way to pick up your order.`
+  } else if (input.eventType === 'REJECTED' && input.rejectionReason?.trim()) {
+    body = `The shop was unable to accept your order: ${input.rejectionReason.trim()}`
   } else if (input.eventType === 'PARTIAL_PROPOSED') {
     // Item count is only needed for this one event type, so it is fetched here rather than
     // widening the order read at the top of this function for every event.

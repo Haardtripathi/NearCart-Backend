@@ -501,6 +501,9 @@ interface InventorySalesOrderStatusResponse {
   // genuinely no driver assigned right now (treat as "clear any stored driver info").
   assignedDriver?: { fullName: string; phone: string; vehicleType: string } | null
   driverAssignedAt?: string | null
+  // When the assigned driver accepted the offer (ISO). `null` with a driver = the offer is still
+  // waiting for an answer; `undefined` = an Inventory deployment that predates it (no signal).
+  driverAcceptedAt?: string | null
   // The shop's partial-fulfilment proposal ("I can only supply 3 of your 5 items") and where it
   // stands. `undefined` means an Inventory deployment that predates the feature (no signal);
   // `null` means there is genuinely nothing for the customer to review. See
