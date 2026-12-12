@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express'
 import { z } from 'zod'
 
+import { buildMeta } from '../utils/response'
 import { getTimestamp } from '../utils/time'
 import {
   cancelOrder,
@@ -8,10 +9,12 @@ import {
   getOrderById,
   getCheckoutRequest,
   respondToPartialFulfilment,
+  respondToPhotoItems,
 } from '../services/orders.service'
 import { createOrderReview } from '../services/order-review.service'
 import {
   checkoutPayloadSchema,
+  photoItemsResponseSchema,
   partialFulfilmentResponseSchema,
 } from '../validation/orders.validation'
 import { createOrderReviewSchema } from '../validation/order-review.validation'
@@ -149,6 +152,25 @@ async function respondToPartialFulfilmentHandler(
   }
 }
 
+async function respondToPhotoItemsHandler(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const input = photoItemsResponseSchema.parse(request.body)
+    const order = await respondToPhotoItems(
+      request.params.orderId as string,
+      { userId: request.auth!.userId, role: request.auth!.role },
+      input,
+    )
+
+    response.status(200).json({ item: order, meta: buildMeta() })
+  } catch (error) {
+    next(error)
+  }
+}
+
 export {
   cancelOrderHandler,
   createOrderHandler,
@@ -156,4 +178,5 @@ export {
   getOrderByIdHandler,
   getCheckoutRequestHandler,
   respondToPartialFulfilmentHandler,
+  respondToPhotoItemsHandler,
 }

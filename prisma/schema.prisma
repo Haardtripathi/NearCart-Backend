@@ -363,6 +363,9 @@ model OrderItem {
   mrp            Int?
   quantity       Int
   lineTotal      Int
+  // Set only for items added by photo (see services/photo-items.service.ts).
+  photoUrls      String?
+  photoStatus    String?
   createdAt      DateTime @default(now())
   order          Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
 

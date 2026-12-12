@@ -42,6 +42,8 @@ const orderEventSchema = z.object({
   // call, and the one consumer (`applyInventoryOrderEvent`, for the push body) treats every
   // field defensively.
   partialFulfilment: z.unknown().optional(),
+  // The shop's photo item prices, on PHOTO_ITEMS_PRICED. Same trusted channel as above.
+  photoItems: z.unknown().optional(),
   // One id per event, identical on every retry of it (NearCart-Inventory retries a timed-out or
   // failed delivery up to 3 times). Optional: older Inventory builds don't send it.
   eventId: z.string().trim().min(1).max(100).optional(),

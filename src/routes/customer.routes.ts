@@ -1,3 +1,6 @@
+import { orderPhotoRateLimiter } from '../middleware/rateLimit'
+import { uploadOrderPhotoHandler } from '../modules/uploads/uploads.controller'
+import { parseShopLogoUpload } from '../modules/uploads/uploads.routes'
 import { Router } from 'express'
 
 import {
@@ -19,14 +22,13 @@ import {
 // import { validateCouponHandler } from '../controllers/coupon.controller'
 import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
-import productRequestsRouter from './product-requests.routes'
 
 const router = Router()
 
 router.use(requireAuth, requireRole('CUSTOMER'))
 
-router.use('/product-requests', productRequestsRouter)
 
+router.post('/order-photos', orderPhotoRateLimiter, parseShopLogoUpload, uploadOrderPhotoHandler)
 router.get('/profile', getCustomerProfileHandler)
 router.patch('/profile', updateCustomerProfileHandler)
 router.get('/addresses', listCustomerAddressesHandler)

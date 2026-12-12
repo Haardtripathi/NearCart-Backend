@@ -13,6 +13,12 @@ const MAX_COUPON_CODE_LENGTH = 40
 const MAX_ID_LENGTH = 100
 const MAX_CHECKOUT_ITEMS = 200
 
+const photoItemSchema = z.object({
+  note: z.string().trim().max(500).optional(),
+  quantity: z.number().int().min(1).max(99),
+  photos: z.array(z.string().url().max(500)).min(1, 'Each photo item needs a photo').max(3),
+})
+
 const checkoutPayloadSchema = z.object({
   shopId: z.string().trim().min(1, 'Shop identifier is required').max(MAX_ID_LENGTH),
   addressId: z.string().trim().max(MAX_ID_LENGTH).optional().or(z.literal('')),
@@ -96,8 +102,17 @@ const checkoutPayloadSchema = z.object({
         expectedMrp: true,
       }),
     )
-    .min(1, 'At least one cart item is required')
     .max(MAX_CHECKOUT_ITEMS, `An order can contain at most ${MAX_CHECKOUT_ITEMS} distinct items`),
+  // Items added by photo, priced by the shop after the order is placed.
+  photoItems: z.array(photoItemSchema).max(10, 'You can add at most 10 photo items').optional(),
+}).refine((value) => value.items.length > 0 || (value.photoItems?.length ?? 0) > 0, {
+  message: 'At least one cart item is required',
+  path: ['items'],
+})
+
+/** Which of the shop-priced photo items the customer wants; the rest are removed. */
+const photoItemsResponseSchema = z.object({
+  acceptedItemIds: z.array(z.string().trim().min(1).max(MAX_ID_LENGTH)).max(20),
 })
 
 /**
@@ -115,7 +130,7 @@ type PartialFulfilmentResponseInput = z.infer<typeof partialFulfilmentResponseSc
 type CheckoutPayloadInput = z.infer<typeof checkoutPayloadSchema>
 type CheckoutItemInput = CheckoutPayloadInput['items'][number]
 
-export { checkoutPayloadSchema, partialFulfilmentResponseSchema }
+export { checkoutPayloadSchema, partialFulfilmentResponseSchema, photoItemsResponseSchema }
 
 export type {
   CheckoutItemInput,

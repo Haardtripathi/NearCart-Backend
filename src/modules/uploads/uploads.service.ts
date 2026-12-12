@@ -68,4 +68,33 @@ async function uploadShopLogo({
   })
 }
 
-export { uploadShopLogo }
+/** A photo of an item a customer wants. Kept under the customer's own folder (checked at checkout). */
+async function uploadOrderPhoto({ fileBuffer, userId }: { fileBuffer: Buffer; userId: string }) {
+  const cloudinary = ensureCloudinaryConfigured()
+  const folder = [env.cloudinaryUploadFolder, 'order-photos', sanitizePathSegment(userId)].join('/')
+
+  return new Promise<{ url: string }>((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder,
+        resource_type: 'image',
+        unique_filename: true,
+        overwrite: false,
+        // Phone photos can be huge; the shop only needs to recognise the item.
+        transformation: [{ width: 1600, height: 1600, crop: 'limit', quality: 'auto' }],
+      },
+      (error, result) => {
+        if (error || !result?.secure_url) {
+          reject(createHttpError(400, 'Photo upload failed', error))
+          return
+        }
+        resolve({ url: result.secure_url })
+      },
+    )
+
+    stream.on('error', (error) => reject(createHttpError(400, 'Photo upload failed', error)))
+    stream.end(fileBuffer)
+  })
+}
+
+export { uploadOrderPhoto, uploadShopLogo }

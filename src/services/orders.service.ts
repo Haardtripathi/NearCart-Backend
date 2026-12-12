@@ -14,6 +14,13 @@ import {
   resolveLoyaltyRedemptionForCheckout,
 } from './loyalty.service'
 import { getAuthoritativeCheckoutSnapshot } from './public-storefront.service'
+import {
+  applyPhotoLines,
+  assertOwnPhotoUrls,
+  photoOrderItemCreates,
+  toBridgePhotoItems,
+  type BridgePhotoItems,
+} from './photo-items.service'
 import { sendPushToCustomer } from './push-notification.service'
 import {
   cancelSalesOrderInInventory,
@@ -21,6 +28,7 @@ import {
   getInventoryUpstreamErrors,
   pushSalesOrderToInventory,
   respondToInventoryPartialFulfilment,
+  respondToInventoryPhotoItems,
 } from './inventory-client.service'
 import type {
   InventoryPartialFulfilment,
@@ -513,6 +521,9 @@ async function createOrderLocked(
 
   assertDeliveryLocationKnown(customerAddress, effectiveLatitude, effectiveLongitude)
 
+  const photoItems = payload.photoItems ?? []
+  assertOwnPhotoUrls(options.customerUserId, photoItems)
+
   const checkoutSnapshot = await getAuthoritativeCheckoutSnapshot({
     shopId: payload.shopId,
     items: payload.items,
@@ -546,7 +557,9 @@ async function createOrderLocked(
 
   assertShopIsOpenToday(shop)
 
+  // Photo items have no price yet, so the minimum can't be judged for an order that has them.
   if (
+    photoItems.length === 0 &&
     shop.minimumOrderAmount > 0 &&
     checkoutSnapshot.summary.subtotal < shop.minimumOrderAmount
   ) {
@@ -660,7 +673,7 @@ async function createOrderLocked(
         createdAt: placedAt,
         placedAt,
         items: {
-          create: checkoutSnapshot.appliedItems.map((item) => ({
+          create: [...checkoutSnapshot.appliedItems.map((item) => ({
             storeProductId: item.productId,
             inventoryProductId: item.productId,
             inventoryVariantId: item.variantId ?? null,
@@ -673,7 +686,7 @@ async function createOrderLocked(
             mrp: item.mrp ?? null,
             quantity: item.quantity,
             lineTotal: (item.price ?? 0) * item.quantity,
-          })),
+          })), ...photoOrderItemCreates(photoItems)],
         },
       },
       include: {
@@ -845,12 +858,13 @@ async function syncOrderToInventoryBridge(
         latitude: createdOrder.latitude,
         longitude: createdOrder.longitude,
       },
-      items: createdOrder.items.map((item) => ({
+      items: createdOrder.items.filter((item) => !item.photoUrls).map((item) => ({
         inventoryProductId: item.inventoryProductId ?? item.storeProductId,
         inventoryVariantId: item.inventoryVariantId ?? null,
         quantity: item.quantity,
         unitPrice: item.price,
       })),
+      photoItems: toBridgePhotoItems(createdOrder.items),
       notes: createdOrder.notes ?? undefined,
       payment: buildInventoryPaymentPayload(createdOrder, loyaltyDiscount),
       delivery: {
@@ -1375,6 +1389,14 @@ async function applyInventoryStatusSnapshot(
     return { order, partialFulfilment: null }
   }
 
+  // Shop prices for photo items (or their answer) that this side hasn't mirrored yet.
+  if (await applyPhotoLines(order.id, bridgeStatus.photoItems)) {
+    order = await prisma.order.findUniqueOrThrow({
+      where: { id: order.id },
+      include: { items: true, shop: true, review: true },
+    })
+  }
+
   const mappedStatus = mapInventorySalesOrderStatus(bridgeStatus.status)
   const hasForwardStatusMove =
     Boolean(mappedStatus) && isForwardOrderStatusTransition(order.status, mappedStatus!)
@@ -1871,6 +1893,9 @@ const INVENTORY_ORDER_EVENT_TYPES = [
   'PARTIAL_ACCEPTED',
   'PARTIAL_DECLINED',
   'PARTIAL_EXPIRED',
+  // The shop priced the photo items: the customer has to accept or remove them.
+  'PHOTO_ITEMS_PRICED',
+  'PHOTO_PRICES_EXPIRED',
 ] as const
 
 type InventoryOrderEventType = (typeof INVENTORY_ORDER_EVENT_TYPES)[number]
@@ -1883,6 +1908,8 @@ interface InventoryOrderEventInput {
   // Sent on every PARTIAL_* event so the customer push can name what actually changed without a
   // second round trip back over the bridge.
   partialFulfilment?: InventoryPartialFulfilment | null
+  /** PHOTO_ITEMS_PRICED: the shop's prices. */
+  photoItems?: BridgePhotoItems | null
   // Delivery-proof photo (Cloudinary URL), present on a DELIVERED event once the sibling
   // NearCart-Inventory repo sends it. Optional — see `orderEventSchema` in
   // `internal.controller.ts`.
@@ -1947,6 +1974,14 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
     title: 'Order cancelled',
     body: "The updated order wasn't approved in time, so it has been cancelled. Nothing will be charged.",
   },
+  PHOTO_ITEMS_PRICED: {
+    title: 'Prices are in — please check',
+    body: 'The shop priced your photo items. Tap to accept or remove them.',
+  },
+  PHOTO_PRICES_EXPIRED: {
+    title: 'Order cancelled',
+    body: "The prices for your photo items weren't accepted in time, so the order has been cancelled. Nothing will be charged.",
+  },
 }
 
 /**
@@ -2005,6 +2040,8 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   if (TERMINAL_ORDER_STATUSES.has(order.status)) {
     return
   }
+
+  await applyPhotoLines(order.id, input.photoItems)
 
   const mappedStatus = mapInventorySalesOrderStatus(input.status)
 
@@ -2157,7 +2194,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     return
   }
 
-  const copy = ORDER_EVENT_NOTIFICATION_COPY[input.eventType]
+  let copy = ORDER_EVENT_NOTIFICATION_COPY[input.eventType]
   let body = copy.body
 
   if (input.eventType === 'DRIVER_ASSIGNED') {
@@ -2172,6 +2209,22 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     body = `${input.assignedDriver.fullName} is on the way to pick up your order.`
   } else if (input.eventType === 'REJECTED' && input.rejectionReason?.trim()) {
     body = `The shop was unable to accept your order: ${input.rejectionReason.trim()}`
+  } else if (input.eventType === 'PHOTO_ITEMS_PRICED') {
+    const lines = input.photoItems?.lines ?? []
+    const priced = lines.filter((line) => line.status === 'PRICED')
+    if (priced.length === 0) {
+      copy = {
+        title: 'About your photo items',
+        body: `${order.shopName} doesn't have the items in your photos. The rest of your order continues.`,
+      }
+    } else {
+      const amount = priced.reduce((sum, line) => sum + (line.unitPrice ?? 0) * line.quantity, 0)
+      copy = {
+        title: copy.title,
+        body: `${order.shopName} priced your photo item${priced.length === 1 ? '' : 's'}: ₹${amount}. Tap to accept or remove.`,
+      }
+    }
+    body = copy.body
   } else if (input.eventType === 'PARTIAL_PROPOSED') {
     // Item count is only needed for this one event type, so it is fetched here rather than
     // widening the order read at the top of this function for every event.
@@ -2360,7 +2413,7 @@ function planPartialFulfilmentForOrder(
       return {
         id: item.id,
         quantity,
-        lineTotal: item.price * quantity,
+        lineTotal: item.photoStatus && item.photoStatus !== 'ACCEPTED' ? 0 : item.price * quantity,
         changed: quantity !== item.quantity,
       }
     })
@@ -2825,7 +2878,65 @@ async function reconcileOrdersForList(
   return { refreshed: new Map(refreshed), awaiting: new Map(awaiting) }
 }
 
+/** The customer accepts some (or none) of the priced photo items; the rest are removed. */
+async function respondToPhotoItems(
+  orderId: string,
+  accessContext: OrderAccessContext,
+  input: { acceptedItemIds: string[] },
+) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    include: { items: true, shop: true, review: true },
+  })
+
+  if (!order) {
+    throw createHttpError(404, 'Order not found')
+  }
+
+  assertOrderAccessible(order, accessContext)
+
+  if (TERMINAL_ORDER_STATUSES.has(order.status)) {
+    return getOrderById(orderId, accessContext)
+  }
+
+  const organizationId = order.inventoryTargetOrganizationId ?? order.shop?.inventoryOrganizationId
+
+  if (!order.inventorySalesOrderId || !organizationId) {
+    throw createHttpError(409, 'This order is not waiting for your approval.')
+  }
+
+  let answer: Awaited<ReturnType<typeof respondToInventoryPhotoItems>>
+
+  try {
+    answer = await respondToInventoryPhotoItems({
+      organizationId,
+      externalOrderId: order.id,
+      acceptedLineIds: input.acceptedItemIds,
+    })
+  } catch (error) {
+    console.warn(
+      `[NearKart] Could not send the photo item answer for order ${order.orderNumber}:`,
+      error instanceof Error ? error.message : error,
+    )
+    throw createHttpError(503, "We couldn't reach the shop just now. Please try again in a moment.", {
+      code: 'SHOP_UNAVAILABLE',
+    })
+  }
+
+  await applyPhotoLines(order.id, answer.photoItems)
+
+  if (answer.status === 'CANCELLED') {
+    await prisma.order.updateMany({
+      where: { id: order.id, status: 'PENDING_CONFIRMATION' },
+      data: { status: 'CANCELLED' },
+    })
+  }
+
+  return getOrderById(orderId, accessContext)
+}
+
 export {
+  respondToPhotoItems,
   applyInventoryOrderEvent,
   INVENTORY_ORDER_EVENT_TYPES,
   buildInventoryPaymentPayload,

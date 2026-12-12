@@ -1,3 +1,4 @@
+import { parsePhotoUrls } from '../services/photo-items.service'
 import type {
   Address,
   CustomerProfile,
@@ -180,6 +181,9 @@ function mapOrderItem(item: OrderItemSource) {
     mrp: item.mrp,
     quantity: item.quantity,
     lineTotal: item.lineTotal,
+    // Items added by photo: the pictures, and where they are in the shop-prices / you-approve flow.
+    photoUrls: parsePhotoUrls(item.photoUrls),
+    photoStatus: item.photoStatus ?? null,
   }
 }
 

@@ -444,6 +444,8 @@ interface PushSalesOrderInput {
     unitPrice: number
   }>
   notes?: string | null
+  // Items the customer added by photo; the shop prices them.
+  photoItems?: Array<{ lineId: string; note: string | null; quantity: number; photos: string[] }>
   // Money facts for the shop + driver apps. The Inventory SalesOrder's own `total` only ever means
   // "goods value" (sum of `items`), so without this block the driver app told the driver to
   // collect the item total (e.g. 360) instead of what the customer actually owes (e.g. 434 incl.
@@ -510,6 +512,7 @@ interface InventorySalesOrderStatusResponse {
   // `null` means there is genuinely nothing for the customer to review. See
   // `InventoryPartialFulfilment` below.
   partialFulfilment?: InventoryPartialFulfilment | null
+  photoItems?: unknown
 }
 
 /**
@@ -598,6 +601,7 @@ async function pushSalesOrderToInventory(
         handoffExpiresAt: input.handoffExpiresAt,
         customer: input.customer,
         items: input.items,
+        photoItems: input.photoItems?.length ? input.photoItems : undefined,
         notes: input.notes ?? undefined,
         payment: input.payment ?? undefined,
         delivery: input.delivery ?? undefined,
@@ -651,6 +655,18 @@ async function respondToInventoryPartialFulfilment(input: {
         ...(input.revisedPayment ? { revisedPayment: input.revisedPayment } : {}),
       },
     },
+  )
+}
+
+/** The customer's answer to the shop's photo item prices. Idempotent on the Inventory side. */
+async function respondToInventoryPhotoItems(input: {
+  organizationId: string
+  externalOrderId: string
+  acceptedLineIds: string[]
+}) {
+  return inventoryRequest<{ status: string; applied: boolean; photoItems?: unknown }>(
+    `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/sales-orders/by-external/${input.externalOrderId}/photo-items/respond`,
+    { method: 'POST', body: { acceptedLineIds: input.acceptedLineIds } },
   )
 }
 
@@ -725,7 +741,7 @@ async function sendInventoryShopOpenReminder(input: {
 }
 
 export {
-  inventoryRequest,
+  respondToInventoryPhotoItems,
   cancelSalesOrderInInventory,
   getInventoryUpstreamErrors,
   checkInventoryAvailability,

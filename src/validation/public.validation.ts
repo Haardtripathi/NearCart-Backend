@@ -118,8 +118,8 @@ const cartValidationItemSchema = z.object({
 const publicCartValidationSchema = z.object({
   shopId: z.string().trim().min(1, 'Shop identifier is required').max(MAX_ID_LENGTH),
   items: z
+    // Empty is allowed: a cart of photo items only still needs a delivery fee quote.
     .array(cartValidationItemSchema)
-    .min(1, 'At least one cart item is required')
     .max(MAX_CART_ITEMS, `A cart can contain at most ${MAX_CART_ITEMS} distinct items`),
   lang: boundedOptionalTrimmedString,
   // Optional ad-hoc customer coordinates. Added so `/public/cart/validate` can enforce the same
