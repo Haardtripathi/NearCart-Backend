@@ -5,6 +5,7 @@ import {
   createOrderHandler,
   createOrderReviewHandler,
   getOrderByIdHandler,
+  getCheckoutRequestHandler,
   respondToPartialFulfilmentHandler,
 } from '../controllers/orders.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
@@ -19,6 +20,7 @@ router.post(
   orderCreateRateLimiter,
   createOrderHandler,
 )
+router.get('/orders/checkout-requests/:shopId/:checkoutRequestId', requireAuth, requireRole('CUSTOMER'), getCheckoutRequestHandler)
 router.get('/orders/:orderId', requireAuth, getOrderByIdHandler)
 // Ownership-checked the same way as GET /orders/:orderId (service-layer
 // `assertOrderAccessible`, not a route-level role gate) — an ADMIN or the

@@ -387,13 +387,13 @@ const ORDER_PREVIEW_SELECT = {
   placedAt: true,
   deliveredAt: true,
   inventorySalesOrderId: true,
+  inventorySyncStatus: true,
 } satisfies Prisma.OrderSelect
 
 /** Overlays what a reconcile may have changed onto a list row (same select shape as before). */
-function withRefreshedFields<T extends { status: unknown; paymentStatus: unknown; totalAmount: unknown; deliveredAt: unknown }>(
-  row: T,
-  refreshed: { status: T['status']; paymentStatus: T['paymentStatus']; totalAmount: T['totalAmount']; deliveredAt: T['deliveredAt'] } | undefined,
-): T {
+type OrderPreviewRow = Prisma.OrderGetPayload<{ select: typeof ORDER_PREVIEW_SELECT }>
+
+function withRefreshedFields(row: OrderPreviewRow, refreshed: OrderPreviewRow | undefined): OrderPreviewRow {
   if (!refreshed) {
     return row
   }
@@ -401,6 +401,7 @@ function withRefreshedFields<T extends { status: unknown; paymentStatus: unknown
   return {
     ...row,
     status: refreshed.status,
+    inventorySyncStatus: refreshed.inventorySyncStatus,
     paymentStatus: refreshed.paymentStatus,
     totalAmount: refreshed.totalAmount,
     deliveredAt: refreshed.deliveredAt,

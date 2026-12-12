@@ -277,7 +277,7 @@ type OrderPreviewSource = Pick<
   | 'customerName'
   | 'placedAt'
   | 'deliveredAt'
->
+> & Partial<Pick<Order, 'inventorySyncStatus'>>
 
 function mapOrderPreview(order: OrderPreviewSource) {
   return {
@@ -287,6 +287,7 @@ function mapOrderPreview(order: OrderPreviewSource) {
     shopId: order.shopId,
     shopName: order.shopName,
     status: order.status,
+    inventorySyncStatus: order.inventorySyncStatus,
     paymentStatus: order.paymentStatus,
     paymentMethod: order.paymentMethod,
     totalAmount: order.totalAmount,

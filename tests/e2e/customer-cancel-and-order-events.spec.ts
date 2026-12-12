@@ -50,7 +50,7 @@ function getFixture() {
   return sharedFixture
 }
 
-async function placeOrder(): Promise<{ id: string; accessToken: string }> {
+async function placeOrder(expectedStatus = 201): Promise<{ id: string; accessToken: string }> {
   const fixture = await getFixture()
   const suffix = Math.random().toString(36).slice(2, 8)
 
@@ -70,7 +70,7 @@ async function placeOrder(): Promise<{ id: string; accessToken: string }> {
       items: [{ productId: `ce-${suffix}`, quantity: 1 }],
     })
 
-  expect(response.status).toBe(201)
+  expect(response.status).toBe(expectedStatus)
   return { id: response.body.item.id, accessToken: fixture.accessToken }
 }
 
@@ -83,7 +83,7 @@ function cancel(order: { id: string; accessToken: string }) {
 describe('POST /orders/:orderId/cancel — bridge edge cases', () => {
   it('still cancels on the shop side when the checkout push had FAILED (it may have landed anyway)', async () => {
     pushMock.mockRejectedValueOnce(createHttpError(504, 'Inventory service request timed out'))
-    const order = await placeOrder()
+    const order = await placeOrder(202)
 
     const placed = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
     expect(placed.inventorySyncStatus).toBe('FAILED')
@@ -101,34 +101,31 @@ describe('POST /orders/:orderId/cancel — bridge edge cases', () => {
     expect(stored.inventorySyncStatus).toBe('SYNCED')
   })
 
-  it('treats a 404 for a never-landed push as nothing to cancel, and the sweep leaves it alone', async () => {
-    pushMock.mockRejectedValueOnce(createHttpError(502, 'Inventory service is unavailable'))
+  it('keeps the order pending when Inventory cannot confirm a cancellation', async () => {
     const order = await placeOrder()
+    cancelMock.mockRejectedValueOnce(createHttpError(502, 'Inventory service is unavailable'))
+
+    const response = await cancel(order)
+    expect(response.status).toBe(503)
+    expect(response.body.details?.code).toBe('ORDER_CANCELLATION_UNCONFIRMED')
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING_CONFIRMATION')
+  })
+
+  it('only cancels a never-landed checkout after Inventory blocks future creation', async () => {
+    pushMock.mockRejectedValueOnce(createHttpError(502, 'Inventory service is unavailable'))
+    const order = await placeOrder(202)
 
     cancelMock.mockRejectedValueOnce(createHttpError(404, 'No sales order found for this externalOrderId'))
-    const response = await cancel(order)
+    const unconfirmed = await cancel(order)
+    expect(unconfirmed.status).toBe(503)
+    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).status).toBe('PENDING_CONFIRMATION')
 
+    cancelMock.mockResolvedValueOnce({ salesOrderId: null, orderNumber: null, status: 'CANCELLED', cancelledAt: new Date().toISOString() })
+    const response = await cancel(order)
     expect(response.status).toBe(200)
     const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
     expect(stored.status).toBe('CANCELLED')
     expect(stored.inventorySyncStatus).toBe('NOT_APPLICABLE')
-  })
-
-  it('the retry sweep re-cancels a FAILED, never-synced cancelled order by externalOrderId', async () => {
-    pushMock.mockRejectedValueOnce(createHttpError(504, 'timed out'))
-    const order = await placeOrder()
-
-    // The customer's cancel reaches nobody (bridge down) -> FAILED, to be retried.
-    cancelMock.mockRejectedValueOnce(createHttpError(502, 'Inventory service is unavailable'))
-    const response = await cancel(order)
-    expect(response.status).toBe(200)
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).inventorySyncStatus).toBe('FAILED')
-
-    cancelMock.mockClear()
-    await reconcileFailedInventorySyncs()
-
-    expect(cancelMock.mock.calls.some(([input]) => input.externalOrderId === order.id)).toBe(true)
-    expect((await prisma.order.findUniqueOrThrow({ where: { id: order.id } })).inventorySyncStatus).toBe('SYNCED')
   })
 
   it("surfaces the shop's real outcome on a 409 instead of overwriting it with CANCELLED", async () => {

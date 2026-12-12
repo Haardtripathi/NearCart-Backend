@@ -84,5 +84,13 @@ function assertShopIsOpenToday(shop: ShopOpenTodayAssertionSource): void {
   })
 }
 
-export { assertShopIsOpenToday, getShopTodayStatus }
+function assertShopOffersDelivery(shop: { deliveryEnabled: boolean; name: string }): void {
+  if (!shop.deliveryEnabled) {
+    throw createHttpError(409, `${shop.name} is pickup only. Remove its items to continue with delivery checkout.`, {
+      code: 'SHOP_DELIVERY_UNAVAILABLE',
+    })
+  }
+}
+
+export { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus }
 export type { ShopOpenTodayAssertionSource, ShopTodayStatus, ShopTodayStatusSource }

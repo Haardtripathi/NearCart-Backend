@@ -102,7 +102,15 @@ const publicApiRateLimiter = buildRateLimiter('public-api', {
   },
 })
 
+const productRequestRateLimiter = buildRateLimiter('product-requests', {
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyGenerator: (request) => request.auth!.userId,
+  message: { success: false, message: 'Too many product requests. Please try again later.' },
+})
+
 export {
+  productRequestRateLimiter,
   authRateLimiter,
   orderCreateRateLimiter,
   otpRateLimiter,

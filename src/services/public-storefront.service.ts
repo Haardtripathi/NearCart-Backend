@@ -25,7 +25,7 @@ import {
 } from '../utils/geo'
 import { resolveBasketDeliveryAllocation } from './delivery-pricing.service'
 import type { BasketAllocation } from './delivery-pricing.service'
-import { assertShopIsOpenToday, getShopTodayStatus } from '../utils/shop-availability'
+import { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus } from '../utils/shop-availability'
 import type {
   CartValidationItemInput,
   PublicCartValidationInput,
@@ -452,6 +452,7 @@ async function buildValidatedCartSnapshot(
   payload: PublicCartValidationInput,
 ) {
   const shop = await getMappedPublicShop(payload.shopId)
+  assertShopOffersDelivery(shop)
   const inventoryResult = await checkInventoryAvailability({
     organizationId: shop.inventoryOrganizationId!,
     branchId: shop.inventoryBranchId!,
@@ -1395,6 +1396,7 @@ async function getPublicCatalogProduct(
 async function validatePublicCart(payload: PublicCartValidationInput) {
   const shop = await getMappedPublicShop(payload.shopId)
 
+  assertShopOffersDelivery(shop)
   assertShopIsOpenToday(shop)
   assertWithinServiceArea(shop, payload.latitude ?? null, payload.longitude ?? null)
 

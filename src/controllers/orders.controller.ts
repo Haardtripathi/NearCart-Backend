@@ -1,10 +1,12 @@
 import type { NextFunction, Request, Response } from 'express'
+import { z } from 'zod'
 
 import { getTimestamp } from '../utils/time'
 import {
   cancelOrder,
   createOrder,
   getOrderById,
+  getCheckoutRequest,
   respondToPartialFulfilment,
 } from '../services/orders.service'
 import { createOrderReview } from '../services/order-review.service'
@@ -25,7 +27,7 @@ async function createOrderHandler(
       customerUserId: request.auth!.userId,
     })
 
-    response.status(201).json({
+    response.status(order.inventorySyncStatus === 'FAILED' || order.inventorySyncStatus === 'PENDING' ? 202 : 201).json({
       item: order,
       meta: {
         source: 'database',
@@ -35,6 +37,15 @@ async function createOrderHandler(
   } catch (error) {
     next(error)
   }
+}
+
+async function getCheckoutRequestHandler(request: Request, response: Response) {
+  const params = z.object({
+    shopId: z.string().trim().min(1).max(100),
+    checkoutRequestId: z.string().regex(/^[A-Za-z0-9_-]{8,80}$/),
+  }).parse(request.params)
+  const item = await getCheckoutRequest(request.auth!.userId, params.shopId, params.checkoutRequestId)
+  response.set('Cache-Control', 'private, no-store').json({ item })
 }
 
 async function getOrderByIdHandler(
@@ -143,5 +154,6 @@ export {
   createOrderHandler,
   createOrderReviewHandler,
   getOrderByIdHandler,
+  getCheckoutRequestHandler,
   respondToPartialFulfilmentHandler,
 }

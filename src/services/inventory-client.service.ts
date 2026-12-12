@@ -429,6 +429,7 @@ interface PushSalesOrderInput {
   branchId: string
   externalOrderId: string
   externalOrderNumber?: string | null
+  handoffExpiresAt?: string
   customer: {
     name: string
     phone: string
@@ -594,6 +595,7 @@ async function pushSalesOrderToInventory(
         branchId: input.branchId,
         externalOrderId: input.externalOrderId,
         externalOrderNumber: input.externalOrderNumber ?? undefined,
+        handoffExpiresAt: input.handoffExpiresAt,
         customer: input.customer,
         items: input.items,
         notes: input.notes ?? undefined,
@@ -653,29 +655,12 @@ async function respondToInventoryPartialFulfilment(input: {
 }
 
 interface CancelSalesOrderResponse {
-  salesOrderId: string
-  orderNumber: string
+  salesOrderId: string | null
+  orderNumber: string | null
   status: string
   cancelledAt: string
 }
 
-/**
- * Cancels a previously-pushed SalesOrder on the Inventory side, keyed by
- * this app's own Order id (the same `externalOrderId` used when pushing).
- * Contract (locked against Track B, see NearCart CLAUDE.md /
- * PHASE1_REQUIREMENTS.md for the two-track precedent this mirrors):
- *
- *   PATCH /api/internal/marketplace/organizations/:organizationId/
- *     sales-orders/by-external/:externalOrderId/cancel
- *   200 -> { salesOrderId, orderNumber, status: "CANCELLED", cancelledAt }
- *   404 if externalOrderId not found; 409 if it can't be cancelled
- *   (already terminal on the Inventory side).
- *
- * Like `pushSalesOrderToInventory`, this intentionally does not throw on
- * the caller's behalf in a way that should abort the local cancel — see
- * `orders.service.ts`'s `cancelOrder`, which catches failures here and
- * still finalizes the local `CANCELLED` status, just flags the desync.
- */
 async function cancelSalesOrderInInventory(input: {
   organizationId: string
   externalOrderId: string
@@ -687,10 +672,12 @@ async function cancelSalesOrderInInventory(input: {
    * since. No other caller may use it.
    */
   reason?: 'CUSTOMER' | 'SYNC_RETRY'
+  preventCreation?: boolean
+  onlyIfMissing?: boolean
 }): Promise<CancelSalesOrderResponse> {
   return inventoryRequest<CancelSalesOrderResponse>(
     `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/sales-orders/by-external/${input.externalOrderId}/cancel`,
-    { method: 'PATCH', body: { reason: input.reason ?? 'CUSTOMER' } },
+    { method: 'PATCH', body: { reason: input.reason ?? 'CUSTOMER', preventCreation: input.preventCreation, onlyIfMissing: input.onlyIfMissing } },
   )
 }
 
@@ -738,6 +725,7 @@ async function sendInventoryShopOpenReminder(input: {
 }
 
 export {
+  inventoryRequest,
   cancelSalesOrderInInventory,
   getInventoryUpstreamErrors,
   checkInventoryAvailability,

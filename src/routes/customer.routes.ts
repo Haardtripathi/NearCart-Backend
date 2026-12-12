@@ -19,10 +19,13 @@ import {
 // import { validateCouponHandler } from '../controllers/coupon.controller'
 import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
+import productRequestsRouter from './product-requests.routes'
 
 const router = Router()
 
 router.use(requireAuth, requireRole('CUSTOMER'))
+
+router.use('/product-requests', productRequestsRouter)
 
 router.get('/profile', getCustomerProfileHandler)
 router.patch('/profile', updateCustomerProfileHandler)

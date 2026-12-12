@@ -70,6 +70,7 @@ const checkoutPayloadSchema = z.object({
   // `checkoutGroupId` = a client-generated id sent identically with every shop's POST /orders of
   // one checkout; optional — the server derives one for older clients (see resolveCheckoutGroupId).
   deliverySpeed: deliverySpeedSchema,
+  checkoutRequestId: z.string().trim().regex(/^[A-Za-z0-9_-]{8,80}$/).optional(),
   checkoutGroupId: z
     .string()
     .trim()

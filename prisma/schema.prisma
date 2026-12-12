@@ -271,6 +271,7 @@ model Order {
   // (so NearCart-Inventory keeps them on one driver); `deliverySpeed` SAVER = customer chose the
   // cheaper, possibly shared (~10 min slower) delivery, and `saverDiscount` is what that took off
   // `deliveryFee` (already applied — informational only).
+  checkoutRequestId    String?
   checkoutGroupId      String?
   combinedDelivery     Boolean       @default(false)
   deliverySpeed        DeliverySpeed @default(STANDARD)
@@ -316,6 +317,8 @@ model Order {
   driverPhone          String?
   driverVehicleType    String?
   driverAssignedAt     DateTime?
+  inventoryTargetOrganizationId String?
+  inventoryTargetBranchId String?
   inventorySalesOrderId String?
   inventorySalesOrderNumber String?
   inventorySyncStatus  InventorySyncStatus @default(NOT_APPLICABLE)
@@ -342,6 +345,7 @@ model Order {
   // this it scans the whole Order table every tick, forever.
   @@index([inventorySyncStatus, status])
   @@index([checkoutGroupId])
+  @@unique([customerUserId, shopRecordId, checkoutRequestId])
 }
 
 model OrderItem {

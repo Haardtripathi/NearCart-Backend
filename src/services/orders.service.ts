@@ -30,7 +30,7 @@ import type {
 import { createHttpError } from '../utils/httpError'
 import { assertWithinServiceArea } from '../utils/geo'
 import { mapOrder } from '../utils/serializers'
-import { assertShopIsOpenToday } from '../utils/shop-availability'
+import { assertShopIsOpenToday, getShopTodayStatus } from '../utils/shop-availability'
 import { normalizeOptionalString } from '../utils/user'
 import type { CheckoutPayloadInput } from '../validation/orders.validation'
 
@@ -333,30 +333,41 @@ async function createOrderTransactionWithRetry(
 }
 
 const CHECKOUT_LOCK_TTL_SECONDS = 15
+const CHECKOUT_HANDOFF_WINDOW_MS = 10 * 60 * 1000
 
 function checkoutLockKey(customerUserId: string): string {
   return `checkout-lock:${customerUserId}`
 }
 
-/**
- * Bug found via live adversarial testing 2026-08-08: firing two `POST /orders` requests back to
- * back for the same customer (a fast double-tap on "place order" before the frontend's
- * `isSubmitting` guard disables the button, a flaky client retry, or simply two browser tabs)
- * created two separate, fully inventory-synced orders — confirmed with real concurrent curl
- * requests, both returned 201 with distinct order numbers. There was no server-side guard against
- * this at all; the frontend's disabled-button state is a UX nicety, not the enforcement boundary
- * (same lesson as `assertCustomerIsVerified`'s doc comment above).
- *
- * This is a short-lived mutual-exclusion lock, not a payload-based idempotency key (the client
- * sends no idempotency key today, and adding one is a bigger frontend+backend change) — while
- * held, any other checkout attempt from the same customer is rejected outright rather than
- * silently deduped, so the customer sees a clear "still processing" message instead of a
- * confusingly-ignored second click. `kvSetNx` (see its doc comment) is what makes this safe under
- * true concurrency, the same way `recordCouponRedemption`'s conditional `updateMany` is for the
- * coupon-usage race — a plain get-then-set here would have the identical TOCTOU gap this is meant
- * to close. TTL is a crash-safety net (in case a request dies between acquiring the lock and the
- * `finally` release below), not the primary release mechanism.
- */
+// The lock avoids duplicate work while a checkout is running. The persisted
+// request ID also makes a retry safe after the lock has been released.
+async function findCheckoutOrder(customerUserId: string, shopId: string, checkoutRequestId: string) {
+  const shop = await prisma.shop.findFirst({
+    where: { OR: [{ id: shopId }, { slug: shopId }] },
+    select: { id: true },
+  })
+  if (!shop) return null
+  return prisma.order.findUnique({
+    where: {
+      customerUserId_shopRecordId_checkoutRequestId: {
+        customerUserId,
+        shopRecordId: shop.id,
+        checkoutRequestId,
+      },
+    },
+    include: { items: true },
+  })
+}
+
+async function getCheckoutRequest(customerUserId: string, shopId: string, checkoutRequestId: string) {
+  const order = await findCheckoutOrder(customerUserId, shopId, checkoutRequestId)
+  if (!order) return null
+  // Returned whatever its status, unlike `createOrder`'s replay: the client has to tell a placed
+  // order from one that was cancelled, by the customer or by anyone else.
+  const loyaltyRedemption = await getLoyaltyRedemptionForOrder(order.id)
+  return { ...mapOrder(order), loyaltyRedemption }
+}
+
 async function createOrder(
   payload: CheckoutPayloadInput,
   options: CreateOrderOptions,
@@ -369,6 +380,13 @@ async function createOrder(
       code: 'PAYMENT_METHOD_UNAVAILABLE',
     })
   }
+
+  const checkoutRequestId = payload.checkoutRequestId ?? payload.checkoutGroupId ?? null
+  const findExisting = () => checkoutRequestId
+    ? findCheckoutOrder(options.customerUserId, payload.shopId, checkoutRequestId)
+    : null
+  const existing = await findExisting()
+  if (existing) return checkoutResult(existing)
 
   const lockAcquired = await kvSetNx(
     checkoutLockKey(options.customerUserId),
@@ -385,7 +403,13 @@ async function createOrder(
   }
 
   try {
-    return await createOrderLocked(payload, options)
+    const replay = await findExisting()
+    if (replay) return checkoutResult(replay)
+    return await createOrderLocked(payload, options, checkoutRequestId)
+  } catch (error) {
+    const replay = await findExisting()
+    if (replay) return checkoutResult(replay)
+    throw error
   } finally {
     await kvDel(checkoutLockKey(options.customerUserId))
   }
@@ -468,6 +492,7 @@ function assertDeliveryLocationKnown(
 async function createOrderLocked(
   payload: CheckoutPayloadInput,
   options: CreateOrderOptions,
+  checkoutRequestId: string | null,
 ) {
   await assertCustomerIsVerified(options.customerUserId)
 
@@ -586,6 +611,10 @@ async function createOrderLocked(
         shopRecordId: shop.id,
         shopName: shop.name,
         status: 'PENDING_CONFIRMATION',
+        inventorySyncStatus: 'PENDING',
+        inventoryTargetOrganizationId: shop.inventoryOrganizationId,
+        inventoryTargetBranchId: shop.inventoryBranchId,
+        checkoutRequestId,
         paymentStatus: 'PENDING',
         customerName: payload.customerName.trim(),
         customerPhone: payload.customerPhone.trim(),
@@ -693,19 +722,20 @@ async function createOrderLocked(
     shop,
   )
 
-  if (orderWithSyncState.status === 'CANCELLED') {
-    // The shop's system refused the order outright (see `syncOrderToInventoryBridge`). Tell the
-    // customer now, at checkout, instead of handing back a "placed" order that can never move.
+  return checkoutResult(orderWithSyncState)
+}
+
+async function checkoutResult(order: OrderWithItems) {
+  if (order.status === 'CANCELLED') {
     throw createHttpError(
       409,
-      `${shop.name} couldn't accept this order right now — some items may no longer be available. Please review your cart and try again.`,
-      { code: 'SHOP_REFUSED_ORDER', orderId: orderWithSyncState.id },
+      `${order.shopName} couldn't accept this order. Please review your cart and try again.`,
+      { code: 'SHOP_REFUSED_ORDER', orderId: order.id },
     )
   }
 
-  const loyaltyRedemption = await getLoyaltyRedemptionForOrder(createdOrder.id)
-
-  return { ...mapOrder(orderWithSyncState), loyaltyRedemption }
+  const loyaltyRedemption = await getLoyaltyRedemptionForOrder(order.id)
+  return { ...mapOrder(order), loyaltyRedemption }
 }
 
 type OrderWithItems = Prisma.OrderGetPayload<{ include: { items: true } }>
@@ -800,10 +830,18 @@ async function syncOrderToInventoryBridge(
       branchId: shop.inventoryBranchId,
       externalOrderId: createdOrder.id,
       externalOrderNumber: createdOrder.orderNumber,
+      handoffExpiresAt: new Date(createdOrder.placedAt.getTime() + CHECKOUT_HANDOFF_WINDOW_MS).toISOString(),
       customer: {
         name: createdOrder.customerName,
         phone: createdOrder.customerPhone,
-        addressLine: createdOrder.deliveryAddressLine1,
+        addressLine: [
+          createdOrder.deliveryAddressLine1,
+          createdOrder.deliveryAddressLine2,
+          createdOrder.area,
+          createdOrder.city,
+          createdOrder.pincode,
+          createdOrder.landmark && `Landmark: ${createdOrder.landmark}`,
+        ].filter(Boolean).join(', '),
         latitude: createdOrder.latitude,
         longitude: createdOrder.longitude,
       },
@@ -872,35 +910,19 @@ async function syncOrderToInventoryBridge(
       message,
     )
 
-    return prisma.order.update({
-      where: { id: createdOrder.id },
+    await prisma.order.updateMany({
+      where: { id: createdOrder.id, status: 'PENDING_CONFIRMATION', inventorySalesOrderId: null },
       data: {
         inventorySyncStatus: 'FAILED',
         inventorySyncError: message.slice(0, 500),
         inventoryLastSyncedAt: new Date(),
       },
-      include: { items: true },
     })
+    return prisma.order.findUniqueOrThrow({ where: { id: createdOrder.id }, include: { items: true } })
   }
 }
 
-/**
- * Periodic reconciliation for orders whose bridge sync previously failed and was never retried
- * (see `syncOrderToInventoryBridge` above, and `cancelOrder`'s inventory-side cancel-push
- * failure path below) — both intentionally never throw, so a flaky/unreachable Inventory backend
- * can never break a customer's checkout or cancel, but that resilience used to come at the cost
- * of silently orphaning the order forever: nothing ever revisited `inventorySyncStatus: 'FAILED'`.
- * Concretely, without this:
- *   - A checkout-time push failure meant no SalesOrder was ever created on the Inventory side, so
- *     the shop's own confirmation-deadline auto-cancel sweep could never find it either (there's
- *     no row for it to match) — the order would sit at PENDING_CONFIRMATION forever unless the
- *     customer happened to notice and self-cancel.
- *   - A cancel-time push failure meant the customer's order showed CANCELLED locally while the
- *     shop's Inventory dashboard kept showing it as still open indefinitely.
- * Exported as a plain function (mirroring NearCart-Inventory's order-confirmation-sweep pattern)
- * so it can be invoked directly outside the schedule (manual runs, tests) as well as from the
- * registered cron in jobs/inventory-sync-retry-sweep.ts.
- */
+/** Recovers recent unacknowledged checkout handoffs and legacy cancellation retries. */
 async function reconcileFailedInventorySyncs(): Promise<{
   pushed: number
   pushFailed: number
@@ -922,7 +944,7 @@ async function reconcileFailedInventorySyncs(): Promise<{
   try {
     pendingPushRetries = await prisma.order.findMany({
       where: {
-        inventorySyncStatus: 'FAILED',
+        inventorySyncStatus: { in: ['PENDING', 'FAILED'] },
         inventorySalesOrderId: null,
         status: 'PENDING_CONFIRMATION',
       },
@@ -939,12 +961,42 @@ async function reconcileFailedInventorySyncs(): Promise<{
   }
 
   for (const order of pendingPushRetries) {
-    if (!order.shop) {
-      continue
-    }
+    const shop = order.shop
+    const organizationId = order.inventoryTargetOrganizationId ?? shop?.inventoryOrganizationId
+    const branchId = order.inventoryTargetBranchId ?? shop?.inventoryBranchId
+    const canSend = shop && organizationId && branchId &&
+      shop.inventoryOrganizationId === organizationId && shop.inventoryBranchId === branchId &&
+      shop.isActive && shop.publicCatalogEnabled && shop.approvalStatus === 'APPROVED' &&
+      shop.deliveryEnabled && getShopTodayStatus(shop) === 'OPEN' &&
+      Date.now() - order.placedAt.getTime() < CHECKOUT_HANDOFF_WINDOW_MS
 
     try {
-      const result = await syncOrderToInventoryBridge(order, order.shop)
+      if (!canSend) {
+        if (!organizationId) {
+          // There is no bridge destination on legacy rows that were never mapped.
+          await expireUndeliveredCheckout(order)
+          continue
+        }
+        try {
+          await cancelSalesOrderInInventory({
+            organizationId,
+            externalOrderId: order.id,
+            preventCreation: true,
+            onlyIfMissing: true,
+          })
+          await expireUndeliveredCheckout(order)
+        } catch (error) {
+          if ((error as { status?: number }).status !== 409) throw error
+          // An earlier send reached the shop. Record that status instead of expiring it.
+          const current = await prisma.order.findUniqueOrThrow({
+            where: { id: order.id },
+            include: { items: true, shop: true, review: true },
+          })
+          await applyRefusedCancelStatus(current, error)
+        }
+        continue
+      }
+      const result = await syncOrderToInventoryBridge(order, shop)
 
       if (result.inventorySyncStatus === 'SYNCED') {
         pushed += 1
@@ -1000,54 +1052,52 @@ async function reconcileFailedInventorySyncs(): Promise<{
   }
 
   for (const order of cancelRetries) {
-    if (!order.shop?.inventoryOrganizationId) {
-      continue
-    }
+    const organizationId = order.inventoryTargetOrganizationId ?? order.shop?.inventoryOrganizationId
+    if (!organizationId) continue
 
     try {
-      // SYNC_RETRY: this cancel was accepted from the customer while the order was pending and
-      // they were told it is cancelled — it has to land even if the shop confirmed meanwhile.
-      // The only call site allowed to cancel past PENDING (see cancelSalesOrderInInventory).
-      await cancelSalesOrderInInventory({
-        organizationId: order.shop.inventoryOrganizationId,
+      const result = await cancelSalesOrderInInventory({
+        organizationId,
         externalOrderId: order.id,
         reason: 'SYNC_RETRY',
+        preventCreation: true,
       })
-
-      await prisma.order.update({
-        where: { id: order.id },
+      await prisma.order.updateMany({
+        where: { id: order.id, status: 'CANCELLED', inventorySyncStatus: 'FAILED' },
         data: {
-          inventorySyncStatus: 'SYNCED',
+          inventorySyncStatus: result.salesOrderId === null ? 'NOT_APPLICABLE' : 'SYNCED',
           inventorySyncError: null,
           inventoryLastSyncedAt: new Date(),
         },
       })
-
       cancelled += 1
     } catch (error) {
-      if ((error as { status?: number }).status === 404 && !order.inventorySalesOrderId) {
-        // The checkout push never landed — there is nothing on the shop's side to cancel.
-        await prisma.order
-          .update({
-            where: { id: order.id },
-            data: {
-              inventorySyncStatus: 'NOT_APPLICABLE',
-              inventorySyncError: 'Cancelled before the order reached the shop.',
-              inventoryLastSyncedAt: new Date(),
-            },
-          })
-          .catch(() => undefined)
-        cancelled += 1
+      const upstream = getInventoryUpstreamErrors(error)
+      const mapped = typeof upstream?.status === 'string' ? mapInventorySalesOrderStatus(upstream.status) : null
+      if (mapped === 'OUT_FOR_DELIVERY' || mapped === 'DELIVERED') {
+        const snapshot = await getInventorySalesOrderStatus(order.id).catch(() => null)
+        const actualStatus = snapshot ? mapInventorySalesOrderStatus(snapshot.status) : null
+        const recoveredStatus = actualStatus === 'DELIVERED' ? actualStatus : mapped
+        // Older versions marked cancellations final even when the shop didn't receive them.
+        // Once a driver has picked up, restore the real fulfillment state and bill.
+        await prisma.order.updateMany({
+          where: { id: order.id, status: 'CANCELLED', inventorySyncStatus: 'FAILED' },
+          data: {
+            status: recoveredStatus,
+            ...(recoveredStatus === 'DELIVERED' && {
+              deliveredAt: snapshot?.deliveredAt ? new Date(snapshot.deliveredAt) : order.deliveredAt,
+              deliveryProofPhotoUrl: snapshot?.deliveryProofPhotoUrl ?? order.deliveryProofPhotoUrl,
+              paymentStatus: order.paymentMethod === 'COD' || order.paymentMethod === 'PAY_ON_PICKUP' ? 'PAID' : order.paymentStatus,
+            }),
+            inventorySalesOrderId: typeof upstream?.salesOrderId === 'string' ? upstream.salesOrderId : order.inventorySalesOrderId,
+            inventorySyncStatus: 'SYNCED',
+            inventorySyncError: null,
+            inventoryLastSyncedAt: new Date(),
+          },
+        })
         continue
       }
 
-      // A 409 here (already terminal on the Inventory side — e.g. staff separately delivered it
-      // before the cancel landed) is a legitimate permanent desync, not a transient failure, but
-      // it will still be retried on the next tick regardless of cause. That's an acceptable
-      // tradeoff for a periodic best-effort reconciler with no retry-count/backoff state to
-      // persist (a schema change is deliberately avoided here — Prisma migrate/db push are known
-      // broken against this project's libsql:// connection) — the desync stays visible via
-      // `inventorySyncError` either way, for a human to investigate if it never clears.
       const message = error instanceof Error ? error.message : 'Unknown error'
 
       cancelFailed += 1
@@ -1081,6 +1131,26 @@ async function reconcileFailedInventorySyncs(): Promise<{
   }
 
   return { pushed, pushFailed, cancelled, cancelFailed }
+}
+
+async function expireUndeliveredCheckout(order: OrderWithItems): Promise<void> {
+  const result = await prisma.order.updateMany({
+    where: { id: order.id, status: 'PENDING_CONFIRMATION', inventorySalesOrderId: null },
+    data: {
+      status: 'CANCELLED',
+      inventorySyncStatus: 'NOT_APPLICABLE',
+      inventorySyncError: 'The order could not reach the shop while it was available.',
+      inventoryLastSyncedAt: new Date(),
+    },
+  })
+  if (result.count && order.customerUserId) {
+    await sendPushToCustomer(order.customerUserId, {
+      title: 'Order cancelled',
+      body: `Your order could not reach ${order.shopName}. You can try placing it again when the shop is open.`,
+      data: { orderId: order.id, eventType: 'CANCELLED' },
+      channelId: 'order_alert',
+    }).catch(() => undefined)
+  }
 }
 
 const TERMINAL_ORDER_STATUSES = new Set<OrderStatus>([
@@ -1632,23 +1702,8 @@ async function applyRefusedCancelStatus(
   }
 }
 
-/**
- * Customer-initiated order cancellation. Locked business rule: only
- * allowed while `status === 'PENDING_CONFIRMATION'` — once a shop has
- * acted on an order (accepted/rejected/etc.) it's too late to cancel
- * through this endpoint, and any other status (including an
- * already-terminal one) is a 409.
- *
- * On success: calls `cancelSalesOrderInInventory` for any order that may
- * have reached Inventory (including a FAILED push — see the note in the
- * body), then flips the local status to `CANCELLED`. A 409 from the bridge
- * is surfaced to the customer; any other bridge failure is
- * logged and reflected back onto `inventorySyncStatus`/`inventorySyncError`
- * (mirroring `syncOrderToInventoryBridge`'s convention) so the desync is
- * visible in the order-detail response and in logs, but it never blocks
- * the local cancel from succeeding — a customer cancelling their own order
- * must not be held hostage by a flaky bridge call.
- */
+/** Close a pending checkout only after Inventory acknowledges a cancellation
+ * or confirms that it has blocked the order before handoff. */
 async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -1723,31 +1778,32 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
   // CANCELLED. A bridge-initiated cancel is never echoed back as a webhook (see Inventory's
   // cancelSalesOrder), so no "the shop cancelled your order" push can race this.
   const mayHaveSalesOrder =
-    Boolean(reconciledOrder.shop?.inventoryOrganizationId) &&
-    (Boolean(reconciledOrder.inventorySalesOrderId) ||
+    Boolean(reconciledOrder.inventorySalesOrderId) ||
       reconciledOrder.inventorySyncStatus === 'SYNCED' ||
       reconciledOrder.inventorySyncStatus === 'FAILED' ||
-      reconciledOrder.inventorySyncStatus === 'PENDING')
+      reconciledOrder.inventorySyncStatus === 'PENDING'
 
   let syncUpdate: Prisma.OrderUpdateInput = {}
 
   if (mayHaveSalesOrder) {
+    const organizationId = reconciledOrder.inventoryTargetOrganizationId ?? reconciledOrder.shop?.inventoryOrganizationId
     try {
-      await cancelSalesOrderInInventory({
-        organizationId: reconciledOrder.shop!.inventoryOrganizationId!,
+      if (!organizationId) throw new Error('Inventory organization is unavailable')
+      const cancelled = await cancelSalesOrderInInventory({
+        organizationId,
         externalOrderId: reconciledOrder.id,
+        preventCreation: true,
         reason: 'CUSTOMER',
       })
 
       syncUpdate = {
-        inventorySyncStatus: 'SYNCED',
+        inventorySyncStatus: cancelled.salesOrderId === null ? 'NOT_APPLICABLE' : 'SYNCED',
+        ...(cancelled.salesOrderId ? { inventorySalesOrderId: cancelled.salesOrderId } : {}),
         inventorySyncError: null,
         inventoryLastSyncedAt: new Date(),
       }
     } catch (error) {
       const status = (error as { status?: number }).status
-      const message = error instanceof Error ? error.message : 'Unknown error'
-
       if (status === 409) {
         // The shop's side has moved on: it confirmed the order (customers may cancel only while
         // it is pending — the bridge refuses anything later, audit 2026-12-09) or already closed
@@ -1767,25 +1823,11 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
         )
       }
 
-      if (status === 404 && !reconciledOrder.inventorySalesOrderId) {
-        // The checkout push never reached the shop — there is nothing over there to cancel.
-        syncUpdate = {
-          inventorySyncStatus: 'NOT_APPLICABLE',
-          inventorySyncError: 'Cancelled before the order reached the shop.',
-          inventoryLastSyncedAt: new Date(),
-        }
-      } else {
-        console.error(
-          `[NearKart] Order ${reconciledOrder.orderNumber} was cancelled locally, but cancelling the linked SalesOrder in the inventory bridge failed (now desynced — the shop's Inventory dashboard will not reflect this cancellation until reconciled):`,
-          message,
-        )
-
-        syncUpdate = {
-          inventorySyncStatus: 'FAILED',
-          inventorySyncError: `Cancel was not reflected in inventory: ${message}`.slice(0, 500),
-          inventoryLastSyncedAt: new Date(),
-        }
-      }
+      throw createHttpError(
+        503,
+        "We couldn't confirm the cancellation with the shop. Check the order status or try cancelling again in a moment.",
+        { code: 'ORDER_CANCELLATION_UNCONFIRMED' },
+      )
     }
   }
 
@@ -2789,6 +2831,7 @@ export {
   buildInventoryPaymentPayload,
   cancelOrder,
   createOrder,
+  getCheckoutRequest,
   getOrderById,
   reconcileOrdersForList,
   reconcileFailedInventorySyncs,

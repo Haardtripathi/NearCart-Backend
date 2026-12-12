@@ -154,13 +154,12 @@ describe('customer cancel after the shop confirmed', () => {
     expect(stored.inventorySalesOrderId).toBe('so-learned')
   })
 
-  it('the retry sweep re-sends a cancel it already accepted with SYNC_RETRY', async () => {
+  it('the retry sweep still re-sends cancellation of a legacy order marked cancelled before acknowledgment', async () => {
     const order = await placeOrder()
-    cancelMock.mockRejectedValueOnce(createHttpError(502, 'Inventory service is unavailable'))
-    await request(app)
-      .post(`/api/orders/${order.id}/cancel`)
-      .set('Authorization', `Bearer ${order.accessToken}`)
-      .expect(200)
+    await prisma.order.update({
+      where: { id: order.id },
+      data: { status: 'CANCELLED', inventorySyncStatus: 'FAILED' },
+    })
 
     cancelMock.mockClear()
     await reconcileFailedInventorySyncs()
