@@ -441,12 +441,22 @@ async function listCustomerOrders(
   // `reconcileOrdersForList`): a slow or unreachable bridge costs freshness, never the list.
   const { refreshed, awaiting: awaitingResponse } = await reconcileOrdersForList(orders)
 
+  // Read after the reconcile above, so prices whose webhook was lost are included.
+  const pricedPhotoItems = await prisma.orderItem.findMany({
+    where: { orderId: { in: orders.map((order) => order.id) }, photoStatus: 'PRICED' },
+    select: { orderId: true },
+  })
+  const awaitingPhotoApproval = new Set(pricedPhotoItems.map((item) => item.orderId))
+
   return {
     items: orders.map((order) => ({
       ...mapOrderPreview(withRefreshedFields(order, refreshed.get(order.id))),
       // null for everything that isn't waiting on the customer right now — including orders that
       // weren't checked at all because they were outside the lookup budget.
       partialFulfilment: awaitingResponse.get(order.id) ?? null,
+      photoApprovalNeeded:
+        awaitingPhotoApproval.has(order.id) &&
+        (refreshed.get(order.id)?.status ?? order.status) === 'PENDING_CONFIRMATION',
     })),
     meta: buildMeta({
       // Unchanged meaning: how many orders this response carries. `matched` is the customer's

@@ -31,16 +31,42 @@ interface BridgePhotoItems {
 
 /** Only photos this customer uploaded through us may be attached to an order. */
 function assertOwnPhotoUrls(customerUserId: string, items: PhotoItemInput[]): void {
-  const prefix = `https://res.cloudinary.com/${env.cloudinaryCloudName}/`
-  const owned = `/order-photos/${customerUserId.toLowerCase()}/`
-
   for (const url of items.flatMap((item) => item.photos)) {
-    if (!url.startsWith(prefix) || !url.toLowerCase().includes(owned)) {
+    if (!isOwnPhotoUrl(customerUserId, url)) {
       throw createHttpError(400, 'One of the photos could not be used. Please add it again.', {
         code: 'INVALID_ORDER_PHOTO',
       })
     }
   }
+}
+
+// Matched against the parsed path, start to end: looking for the folder name anywhere in the string
+// would accept it in a query string, after `..`, or inside a Cloudinary "fetch another site" link.
+function isOwnPhotoUrl(customerUserId: string, value: string): boolean {
+  let url: URL
+
+  try {
+    url = new URL(value)
+  } catch {
+    return false
+  }
+
+  if (url.href !== value || url.origin !== 'https://res.cloudinary.com' || url.search || url.hash || url.username) {
+    return false
+  }
+
+  const [root, cloud, type, delivery, ...rest] = url.pathname.split('/')
+  if (root !== '' || cloud !== env.cloudinaryCloudName || type !== 'image' || delivery !== 'upload') return false
+  if (/^v\d+$/.test(rest[0] ?? '')) rest.shift()
+
+  const folder = [...env.cloudinaryUploadFolder.split('/').filter(Boolean), 'order-photos']
+  const [owner, file, ...extra] = rest.slice(folder.length)
+  return (
+    extra.length === 0 &&
+    folder.every((segment, index) => rest[index] === segment) &&
+    owner?.toLowerCase() === customerUserId.toLowerCase() &&
+    /^[\w.-]+$/.test(file ?? '')
+  )
 }
 
 function photoOrderItemCreates(items: PhotoItemInput[]) {

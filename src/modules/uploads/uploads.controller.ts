@@ -43,6 +43,11 @@ async function uploadOrderPhotoHandler(
       throw createHttpError(400, 'Image file is required')
     }
 
+    // Not just any image/*: an SVG can carry scripts, and the shop opens these in a browser.
+    if (!['image/jpeg', 'image/png', 'image/webp', 'image/heic', 'image/heif'].includes(request.file.mimetype)) {
+      throw createHttpError(400, 'Please choose a photo (JPG, PNG, WebP or HEIC).')
+    }
+
     const result = await uploadOrderPhoto({ fileBuffer: request.file.buffer, userId: request.auth!.userId })
 
     response.status(201).json({ item: result, meta: buildMeta() })

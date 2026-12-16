@@ -2905,6 +2905,24 @@ async function respondToPhotoItems(
     throw createHttpError(409, 'This order is not waiting for your approval.')
   }
 
+  // Photo items lift the minimum order at checkout (they have no price yet), so it has to be
+  // checked here: otherwise any photo, removed once priced, gets a tiny order past the minimum.
+  const accepted = new Set(input.acceptedItemIds)
+  const priced = order.items.filter((item) => item.photoStatus === 'PRICED')
+  const kept = order.items.filter((item) =>
+    item.photoStatus === 'PRICED' ? accepted.has(item.id) : !item.photoStatus || item.photoStatus === 'ACCEPTED',
+  )
+  const keptTotal = kept.reduce((sum, item) => sum + item.price * item.quantity, 0)
+  const minimum = order.shop?.minimumOrderAmount ?? 0
+
+  if (priced.some((item) => !accepted.has(item.id)) && kept.length > 0 && keptTotal < minimum) {
+    throw createHttpError(
+      409,
+      `This shop's minimum order is ₹${minimum}, and without those items your order would be ₹${keptTotal}. Keep them, or cancel the order.`,
+      { code: 'BELOW_MINIMUM_ORDER' },
+    )
+  }
+
   let answer: Awaited<ReturnType<typeof respondToInventoryPhotoItems>>
 
   try {

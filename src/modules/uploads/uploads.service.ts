@@ -78,6 +78,8 @@ async function uploadOrderPhoto({ fileBuffer, userId }: { fileBuffer: Buffer; us
       {
         folder,
         resource_type: 'image',
+        // Checked by Cloudinary against the file's content, whatever type the client claimed.
+        allowed_formats: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'],
         unique_filename: true,
         overwrite: false,
         // Phone photos can be huge; the shop only needs to recognise the item.
