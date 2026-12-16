@@ -1337,14 +1337,21 @@ async function findRejectionReason(order: Pick<Order, 'id' | 'status'>): Promise
 
 async function refreshOrderStatusFromInventory(
   order: OrderWithRelations,
-): Promise<{ order: OrderWithRelations; partialFulfilment: InventoryPartialFulfilment | null }> {
+): Promise<{
+  order: OrderWithRelations
+  partialFulfilment: InventoryPartialFulfilment | null
+  noDriverCancelAt?: string | null
+}> {
   if (!order.inventorySalesOrderId || TERMINAL_ORDER_STATUSES.has(order.status)) {
     return { order, partialFulfilment: null }
   }
 
   try {
     const bridgeStatus = await getInventorySalesOrderStatus(order.id)
-    return await applyInventoryStatusSnapshot(order, bridgeStatus)
+    return {
+      ...(await applyInventoryStatusSnapshot(order, bridgeStatus)),
+      noDriverCancelAt: bridgeStatus.noDriverCancelAt ?? null,
+    }
   } catch (error) {
     console.warn(
       `[NearKart] Failed to refresh order ${order.orderNumber} status from the inventory bridge:`,
@@ -1625,8 +1632,12 @@ async function buildOrderTracking(order: OrderWithRelations) {
  */
 async function reconcileOrderWithInventory(
   order: OrderWithRelations,
-): Promise<{ order: OrderWithRelations; partialFulfilment: InventoryPartialFulfilment | null }> {
-  const { order: polledOrder, partialFulfilment } = await refreshOrderStatusFromInventory(order)
+): Promise<{
+  order: OrderWithRelations
+  partialFulfilment: InventoryPartialFulfilment | null
+  noDriverCancelAt: string | null
+}> {
+  const { order: polledOrder, partialFulfilment, noDriverCancelAt = null } = await refreshOrderStatusFromInventory(order)
   let refreshedOrder = polledOrder
 
   if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
@@ -1640,7 +1651,7 @@ async function reconcileOrderWithInventory(
     }
   }
 
-  return { order: refreshedOrder, partialFulfilment }
+  return { order: refreshedOrder, partialFulfilment, noDriverCancelAt }
 }
 
 async function getOrderById(orderId: string, accessContext: OrderAccessContext) {
@@ -1659,7 +1670,14 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment } = await reconcileOrderWithInventory(order)
+  const { order: refreshedOrder, partialFulfilment, noDriverCancelAt } = await reconcileOrderWithInventory(order)
+
+  // Packed for a while and still no driver: the customer may cancel for free. The shop's side
+  // decides (and re-checks on the cancel itself); this only drives the button.
+  const noDriverCancel =
+    refreshedOrder.status === 'READY_FOR_PICKUP' &&
+    Boolean(noDriverCancelAt) &&
+    new Date(noDriverCancelAt!).getTime() <= Date.now()
 
   const tracking = await buildOrderTracking(refreshedOrder)
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(refreshedOrder.id)
@@ -1674,6 +1692,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   return {
     ...mapOrder(refreshedOrder),
+    ...(noDriverCancel ? { isCancellable: true, cancelReason: 'NO_DRIVER' as const } : {}),
     // null with a driverName = the offer is still waiting for the driver's yes ("Finding a
     // driver…"); a date = "<driver> is on the way". See findDriverAcceptedAt.
     driverAcceptedAt,
@@ -1757,11 +1776,13 @@ async function cancelOrder(orderId: string, accessContext: OrderAccessContext) {
     DELIVERED: 'it has already been delivered.',
     ACCEPTED: 'it has already been accepted by the shop.',
     PREPARING: 'the shop has already started preparing it.',
-    READY_FOR_PICKUP: 'it is already ready for pickup.',
+    READY_FOR_PICKUP: 'it is packed and a driver is being arranged for it.',
     OUT_FOR_DELIVERY: 'it has already been picked up for delivery.',
   }
 
-  if (reconciledOrder.status !== 'PENDING_CONFIRMATION') {
+  // READY_FOR_PICKUP goes through to the bridge too: the shop's side allows it only when the order
+  // has waited long enough with no driver, and answers 409 otherwise.
+  if (reconciledOrder.status !== 'PENDING_CONFIRMATION' && reconciledOrder.status !== 'READY_FOR_PICKUP') {
     // The old message hardcoded "it has already been accepted by the shop" for every non-
     // cancellable status, including CANCELLED/REJECTED/DELIVERED/OUT_FOR_DELIVERY — actively
     // misleading for e.g. a customer double-tapping cancel on an order that was already

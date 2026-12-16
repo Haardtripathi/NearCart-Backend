@@ -485,6 +485,8 @@ interface PushSalesOrderResponse {
 }
 
 interface InventorySalesOrderStatusResponse {
+  /** When the customer may cancel because no driver has come; null/absent = not applicable. */
+  noDriverCancelAt?: string | null
   salesOrderId: string
   orderNumber: string
   status: string
