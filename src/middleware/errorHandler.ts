@@ -1,7 +1,6 @@
 import type { ErrorRequestHandler } from 'express'
 import { ZodError } from 'zod'
 
-import env from '../config/env'
 import type { HttpError } from '../types/http'
 import { buildMeta } from '../utils/response'
 
@@ -23,8 +22,9 @@ const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
   // `status` is only ever set by createHttpError()/cors.ts — i.e. an error a route/service
   // deliberately raised with a message that's safe to show a client. Anything else (a raw
   // Prisma/driver/library exception, a bug) is "unknown" and must not have its raw .message
-  // echoed back to the client in production — that can leak internal details (DB error text,
-  // stack-derived strings, etc.). It's still shown in development for local debugging.
+  // echoed back to the client — that can leak internal details (DB error text and hostname,
+  // etc.). Not gated on NODE_ENV: the live server runs as `development` (plain-HTTP cookies), so
+  // a gate leaked the Turso hostname to customers. The full error is in the server log.
   const isKnownHttpError = typeof httpError.status === 'number'
   const statusCode =
     httpError.status ||
@@ -38,9 +38,9 @@ const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
   }
 
   const clientMessage =
-    isKnownHttpError || env.nodeEnv !== 'production'
+    isKnownHttpError || statusCode < 500
       ? httpError.message || 'Internal Server Error'
-      : 'Internal Server Error'
+      : 'Something went wrong on our side. Please try again.'
 
   response.status(statusCode).json({
     success: false,
