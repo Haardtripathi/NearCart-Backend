@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { optionalAccountPhone } from '../utils/phone'
+
 const optionalTrimmedString = z
   .string()
   .trim()
@@ -15,7 +17,7 @@ const MAX_NAME_LENGTH = 150
 const baseRegisterSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(MAX_NAME_LENGTH),
   email: z.string().trim().email('Email must be valid'),
-  phone: optionalTrimmedString,
+  phone: optionalAccountPhone,
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters long')

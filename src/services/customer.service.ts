@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 
+import { accountPhoneVariants } from '../utils/phone'
 import prisma from '../lib/prisma'
 import { reconcileOrdersForList } from './orders.service'
 import { buildMeta } from '../utils/response'
@@ -148,13 +149,14 @@ async function updateCustomerProfile(
     : normalizeOptionalString(payload.phone)
 
   if (nextPhone) {
-    const existingUser = await prisma.user.findUnique({
+    const existingUser = await prisma.user.findFirst({
       where: {
-        phone: nextPhone,
+        phone: { in: accountPhoneVariants(nextPhone) },
+        id: { not: userId },
       },
     })
 
-    if (existingUser && existingUser.id !== userId) {
+    if (existingUser) {
       throw createHttpError(409, 'This phone number is already linked to another account')
     }
   }

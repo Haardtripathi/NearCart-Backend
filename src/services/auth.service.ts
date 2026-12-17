@@ -1,5 +1,6 @@
 import type { CookieOptions, Request } from 'express'
 
+import { accountPhoneVariants } from '../utils/phone'
 import env from '../config/env'
 import prisma from '../lib/prisma'
 import { authUserInclude, type AuthUser } from '../types/auth'
@@ -100,9 +101,9 @@ async function assertUserFieldAvailability({
     return
   }
 
-  const existingUserWithPhone = await prisma.user.findUnique({
+  const existingUserWithPhone = await prisma.user.findFirst({
     where: {
-      phone,
+      phone: { in: accountPhoneVariants(phone) },
     },
   })
 

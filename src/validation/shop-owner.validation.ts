@@ -1,5 +1,7 @@
 import { z } from 'zod'
 
+import { optionalAccountPhone } from '../utils/phone'
+
 import env from '../config/env'
 
 const optionalTrimmedString = z
@@ -40,7 +42,7 @@ const updateShopOwnerProfileSchema = z
       .min(2, 'Full name must be at least 2 characters')
       .max(MAX_NAME_LENGTH)
       .optional(),
-    phone: optionalTrimmedString,
+    phone: optionalAccountPhone,
     businessName: z
       .string()
       .trim()

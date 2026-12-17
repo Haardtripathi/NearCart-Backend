@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { INDIAN_MOBILE_MESSAGE, normalizeIndianMobile } from '../utils/phone'
+import { INDIAN_MOBILE_MESSAGE, normalizeIndianMobile, optionalAccountPhone } from '../utils/phone'
 
 const optionalTrimmedString = z
   .string()
@@ -51,7 +51,7 @@ const updateCustomerProfileSchema = z
       .min(2, 'Full name must be at least 2 characters')
       .max(MAX_NAME_LENGTH, `Full name must be at most ${MAX_NAME_LENGTH} characters`)
       .optional(),
-    phone: optionalTrimmedString,
+    phone: optionalAccountPhone,
   })
   .refine(
     (value) => Object.values(value).some((field) => field !== undefined),
