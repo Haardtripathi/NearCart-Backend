@@ -4,16 +4,9 @@
  * been said yet today, the shop shows as "not yet confirmed" rather than silently defaulting to
  * open or closed.
  *
- * "Today" is judged against the SAME UTC day-boundary convention already established in
- * `orders.service.ts`'s `createOrderNumber` (`setUTCHours(0, 0, 0, 0)` / plain UTC
- * year/month/date comparison) rather than inventing a separate timezone approach for this
- * feature — deliberately not the `Asia/Kolkata`-based convention `isShopOpenNow` in
- * `public-storefront.service.ts` uses for the static opening/closing-time check; these are two
- * independently-computed notions of "is the shop open" and this file deliberately doesn't merge
- * them into one calculation. They ARE reconciled one level up though — see `mapPublicShopSummary`
- * in `public-storefront.service.ts`, which forces its `isOpenNow` field to `false` whenever this
- * function's `todayStatus` is `CLOSED`, so the public API response itself never contradicts its
- * own more-authoritative field.
+ * "Today" is the shop's own business day in India: it normally ends at midnight, but a shop open
+ * 07:00–02:00 is still on the same day at 01:30. Outside its opening hours a shop takes no orders
+ * even when the owner confirmed today.
  */
 
 import { createHttpError } from './httpError'
@@ -23,25 +16,74 @@ type ShopTodayStatus = 'OPEN' | 'CLOSED' | 'PENDING_CONFIRMATION'
 interface ShopTodayStatusSource {
   isOpenToday: boolean | null
   todayStatusUpdatedAt: Date | null
+  openingTime: string | null
+  closingTime: string | null
 }
 
 const SHOP_LOCAL_TIME_ZONE = 'Asia/Kolkata'
 
-function toShopLocalDayKey(date: Date): string {
-  // en-CA formats as YYYY-MM-DD, which makes a stable comparable day key.
-  return date.toLocaleDateString('en-CA', { timeZone: SHOP_LOCAL_TIME_ZONE })
+/** "HH:MM" to minutes since midnight; null when missing or malformed. */
+function parseTimeToMinutes(value: string | null | undefined): number | null {
+  const match = value?.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/)
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null
 }
 
-function getShopTodayStatus(shop: ShopTodayStatusSource): ShopTodayStatus {
+function shopLocalMinutes(date: Date): number {
+  const [hour, minute] = date
+    .toLocaleTimeString('en-GB', { timeZone: SHOP_LOCAL_TIME_ZONE, hour: '2-digit', minute: '2-digit' })
+    .split(':')
+  return Number(hour) * 60 + Number(minute)
+}
+
+/** Whether the clock is inside the shop's opening hours; null when it has none set. */
+function isShopOpenNow(
+  shop: Pick<ShopTodayStatusSource, 'openingTime' | 'closingTime'>,
+  now: Date = new Date(),
+): boolean | null {
+  const opening = parseTimeToMinutes(shop.openingTime)
+  const closing = parseTimeToMinutes(shop.closingTime)
+
+  if (opening == null || closing == null) {
+    return null
+  }
+
+  // Same time twice means round the clock.
+  if (opening === closing) {
+    return true
+  }
+
+  const current = shopLocalMinutes(now)
+  return closing < opening
+    ? current >= opening || current <= closing
+    : current >= opening && current <= closing
+}
+
+/** The shop's business day, YYYY-MM-DD. Past-midnight hours belong to the day before. */
+function toShopBusinessDayKey(shop: ShopTodayStatusSource, date: Date): string {
+  const opening = parseTimeToMinutes(shop.openingTime)
+  const closing = parseTimeToMinutes(shop.closingTime)
+  const minutesPastMidnight = opening != null && closing != null && closing < opening ? closing + 1 : 0
+  // en-CA formats as YYYY-MM-DD, which makes a stable comparable day key.
+  return new Date(date.getTime() - minutesPastMidnight * 60_000).toLocaleDateString('en-CA', {
+    timeZone: SHOP_LOCAL_TIME_ZONE,
+  })
+}
+
+function formatClock(value: string): string {
+  const minutes = parseTimeToMinutes(value) ?? 0
+  const hour = Math.floor(minutes / 60)
+  return `${hour % 12 || 12}:${String(minutes % 60).padStart(2, '0')} ${hour < 12 ? 'am' : 'pm'}`
+}
+
+function getShopTodayStatus(shop: ShopTodayStatusSource, now: Date = new Date()): ShopTodayStatus {
   if (shop.todayStatusUpdatedAt == null) {
     return 'PENDING_CONFIRMATION'
   }
 
-  // "Today" is the shop's calendar day in India, not the UTC day. The original UTC boundary
-  // (see the header note) rolled over at 05:30 IST, so a dairy/bakery owner who opened at 05:00
-  // was silently back to PENDING_CONFIRMATION half an hour later, mid-morning-rush.
+  // The original UTC boundary rolled over at 05:30 IST, so a dairy/bakery owner who opened at
+  // 05:00 was silently back to PENDING_CONFIRMATION half an hour later, mid-morning-rush.
   const isSameLocalDay =
-    toShopLocalDayKey(shop.todayStatusUpdatedAt) === toShopLocalDayKey(new Date())
+    toShopBusinessDayKey(shop, shop.todayStatusUpdatedAt) === toShopBusinessDayKey(shop, now)
 
   if (!isSameLocalDay) {
     return 'PENDING_CONFIRMATION'
@@ -69,6 +111,14 @@ interface ShopOpenTodayAssertionSource extends ShopTodayStatusSource {
 function assertShopIsOpenToday(shop: ShopOpenTodayAssertionSource): void {
   const todayStatus = getShopTodayStatus(shop)
 
+  if (todayStatus !== 'CLOSED' && isShopOpenNow(shop) === false) {
+    const reason = `opens at ${formatClock(shop.openingTime ?? '')}`
+    throw createHttpError(403, `${shop.name} is closed right now — it ${reason}.`, {
+      code: 'SHOP_NOT_OPEN_TODAY',
+      data: { todayStatus: 'CLOSED', reason, closedForNow: true },
+    })
+  }
+
   if (todayStatus === 'OPEN') {
     return
   }
@@ -92,5 +142,5 @@ function assertShopOffersDelivery(shop: { deliveryEnabled: boolean; name: string
   }
 }
 
-export { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus }
+export { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus, isShopOpenNow }
 export type { ShopOpenTodayAssertionSource, ShopTodayStatus, ShopTodayStatusSource }

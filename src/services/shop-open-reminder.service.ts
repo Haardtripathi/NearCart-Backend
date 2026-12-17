@@ -1,6 +1,7 @@
 import prisma from '../lib/prisma'
 import { kvDel, kvSetNx } from '../lib/kvStore'
 import { sendInventoryShopOpenReminder } from './inventory-client.service'
+import { getShopTodayStatus } from '../utils/shop-availability'
 import { PUBLIC_SHOP_WHERE } from './public-storefront.service'
 
 /**
@@ -159,19 +160,31 @@ async function sendShopOpenReminders(): Promise<{ considered: number; reminded: 
   const startOfToday = startOfShopLocalDay(now)
   const dayKey = shopLocalDayKey(now)
 
-  const shops = await prisma.shop.findMany({
+  const candidates = await prisma.shop.findMany({
     where: {
       ...PUBLIC_SHOP_WHERE,
       inventoryOrganizationId: { not: null },
       OR: [
         { todayStatusUpdatedAt: null },
-        { todayStatusUpdatedAt: { lt: startOfToday } },
+        // The extra hours catch shops that confirmed after midnight for the night before; the
+        // business-day check below decides.
+        { todayStatusUpdatedAt: { lt: new Date(startOfToday.getTime() + 6 * 60 * 60_000) } },
       ],
     },
-    select: { id: true, name: true, inventoryOrganizationId: true, inventoryBranchId: true },
+    select: {
+      id: true,
+      name: true,
+      inventoryOrganizationId: true,
+      inventoryBranchId: true,
+      isOpenToday: true,
+      todayStatusUpdatedAt: true,
+      openingTime: true,
+      closingTime: true,
+    },
     orderBy: { id: 'asc' },
     take: REMINDER_BATCH_SIZE,
   })
+  const shops = candidates.filter((shop) => getShopTodayStatus(shop, now) === 'PENDING_CONFIRMATION')
 
   const byOrganization = new Map<string, UnconfirmedShop[]>()
   for (const shop of shops) {

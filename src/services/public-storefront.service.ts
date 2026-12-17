@@ -25,7 +25,7 @@ import {
 } from '../utils/geo'
 import { resolveBasketDeliveryAllocation } from './delivery-pricing.service'
 import type { BasketAllocation } from './delivery-pricing.service'
-import { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus } from '../utils/shop-availability'
+import { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus, isShopOpenNow } from '../utils/shop-availability'
 import type {
   CartValidationItemInput,
   PublicCartValidationInput,
@@ -119,66 +119,6 @@ const SHOP_MAX_RADIUS_CACHE_TTL_SECONDS = 300
 // asked to serialize once the marketplace has thousands of shops per city.
 const SHOP_LIST_DEFAULT_LIMIT = 50
 const SHOP_LIST_MAX_LIMIT = 100
-
-function parseTimeToMinutes(value: string | null | undefined): number | null {
-  if (!value) {
-    return null
-  }
-
-  const match = value.trim().match(/^(\d{1,2}):(\d{2})$/)
-
-  if (!match) {
-    return null
-  }
-
-  const hours = Number.parseInt(match[1] ?? '', 10)
-  const minutes = Number.parseInt(match[2] ?? '', 10)
-
-  if (
-    Number.isNaN(hours) ||
-    Number.isNaN(minutes) ||
-    hours < 0 ||
-    hours > 23 ||
-    minutes < 0 ||
-    minutes > 59
-  ) {
-    return null
-  }
-
-  return hours * 60 + minutes
-}
-
-function isShopOpenNow(shop: Pick<Shop, 'openingTime' | 'closingTime'>): boolean | null {
-  const openingMinutes = parseTimeToMinutes(shop.openingTime)
-  const closingMinutes = parseTimeToMinutes(shop.closingTime)
-
-  if (openingMinutes == null || closingMinutes == null) {
-    return null
-  }
-
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  }).formatToParts(new Date())
-
-  const currentHour = Number.parseInt(
-    parts.find((part) => part.type === 'hour')?.value ?? '0',
-    10,
-  )
-  const currentMinute = Number.parseInt(
-    parts.find((part) => part.type === 'minute')?.value ?? '0',
-    10,
-  )
-  const currentMinutes = currentHour * 60 + currentMinute
-
-  if (closingMinutes < openingMinutes) {
-    return currentMinutes >= openingMinutes || currentMinutes <= closingMinutes
-  }
-
-  return currentMinutes >= openingMinutes && currentMinutes <= closingMinutes
-}
 
 async function getMappedPublicShop(shopIdOrSlug: string) {
   const shop = await prisma.shop.findFirst({
