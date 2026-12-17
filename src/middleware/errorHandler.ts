@@ -4,11 +4,28 @@ import { ZodError } from 'zod'
 import type { HttpError } from '../types/http'
 import { buildMeta } from '../utils/response'
 
+/**
+ * One readable sentence for a failed validation: the first problem, in the schema's own words when
+ * it has any ("City is required"), else naming the field — never just "Invalid request payload",
+ * which is what people saw on screen.
+ */
+function describeValidationError(error: ZodError): string {
+  const issue = error.issues[0]
+  if (!issue) return 'Please check the details and try again.'
+  if (!/^(invalid|too (big|small)|expected|unrecognized|required|string must|number must|array must)/i.test(issue.message)) {
+    return issue.message
+  }
+  const field = issue.path.filter((part) => typeof part === 'string').pop()
+  if (!field) return 'Please check the details and try again.'
+  const label = String(field).replace(/([a-z0-9])([A-Z])/g, '$1 $2').toLowerCase()
+  return `Please check the ${label}.`
+}
+
 const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
   if (error instanceof ZodError) {
     response.status(400).json({
       success: false,
-      message: 'Invalid request payload',
+      message: describeValidationError(error),
       issues: error.issues.map((issue) => ({
         path: issue.path.join('.'),
         message: issue.message,
