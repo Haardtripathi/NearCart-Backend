@@ -2,7 +2,6 @@ import type { CookieOptions, Request } from 'express'
 
 import env from '../config/env'
 import prisma from '../lib/prisma'
-import { kvDel, kvSetNx } from '../lib/kvStore'
 import { authUserInclude, type AuthUser } from '../types/auth'
 import { parseCookies } from '../utils/cookies'
 import { createHttpError } from '../utils/httpError'
@@ -10,7 +9,7 @@ import { signAccessToken } from '../utils/jwt'
 import { hashPassword, verifyPassword } from '../utils/password'
 import { buildMeta } from '../utils/response'
 import { mapSafeUser } from '../utils/serializers'
-import { createRefreshTokenValue, hashToken } from '../utils/token'
+import { createRefreshTokenValue, createSuccessorTokenValue, hashToken } from '../utils/token'
 import {
   getDashboardPathForRole,
   normalizeEmail,
@@ -282,131 +281,102 @@ async function getAuthenticatedUser(userId: string) {
   }
 }
 
-const REFRESH_ROTATION_LOCK_TTL_SECONDS = 10
+/** How long a rotated token may still be exchanged, while its replacement is unused. */
+const REFRESH_REPLAY_WINDOW_MS = 10 * 60 * 1000
 
-function refreshRotationLockKey(tokenHash: string): string {
-  return `refresh-rotation-lock:${tokenHash}`
+async function findSuccessor(nextTokenHash: string) {
+  // Right after losing a race the winner may not have committed yet.
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const successor = await prisma.refreshToken.findUnique({ where: { tokenHash: nextTokenHash } })
+    if (successor) {
+      return successor
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  return null
 }
 
 /**
- * Bug found via live concurrent-request testing (adversarial sweep): this function used to read
- * the token record first (`findUnique`), then separately decide whether to rotate it — a classic
- * TOCTOU gap. Two `POST /auth/refresh` calls presenting the exact same not-yet-rotated token at
- * nearly the same instant (two browser tabs sharing one refresh cookie, a client's own retry
- * racing its original request, or an attacker deliberately racing a stolen-but-still-valid token
- * against the legitimate client) can both read `revokedAt: null` before either commits its own
- * revocation, so both proceed to rotate and both mint a valid new token from the same parent —
- * confirmed live: two truly concurrent requests with the same refresh token both returned 200
- * with two *different* new refresh tokens. That's not just "wasteful, two sessions" — it quietly
- * defeats the reuse-detection cascade below: an attacker racing a genuine concurrent request with
- * a stolen token looks like a second legitimate rotation, not a replay, so the theft goes
- * undetected instead of revoking the whole family.
+ * Exchanges a refresh token for a new one (rotation).
  *
- * A first attempt closed this with a single conditional `updateMany` (`revokedAt: null` in the
- * WHERE clause, mirroring `coupon.service.ts`'s `recordCouponRedemption`) — the pattern that
- * closes the equivalent race for local SQLite. Re-tested live against this app's actual remote
- * libSQL/Turso database and the race still reproduced: two concurrent `updateMany` calls against
- * the same row both matched and both returned `count: 1`. Unlike a same-process local SQLite
- * file (single-writer-locked), Turso's HTTP-based execution model does not appear to serialize
- * two independent conditional UPDATE statements against the same row strictly enough to prevent
- * this — so a single atomic-looking statement is not suffient proof of mutual exclusion here.
+ * The replacement is derived from the old token, which makes the exchange repeatable: a client
+ * whose reply was lost (bad signal), or a second tab refreshing at the same moment, gets the SAME
+ * replacement instead of a 401. Until 2026-12-17 both were treated as theft, and one lost reply
+ * signed the user out on every device. The unique `tokenHash` guarantees a token never has two
+ * replacements, however many requests race — Turso does not serialize conditional UPDATEs tightly
+ * enough to rely on those.
  *
- * Fix: real cross-request mutual exclusion via `kvSetNx`, the exact same primitive
- * `orders.service.ts`'s checkout lock already relies on for the identical shape of problem
- * (double-submit) — backed by real Redis `SET NX` in production (atomic regardless of DB
- * semantics) with an in-memory fallback for single-instance/local dev. Only the caller that wins
- * the lock for this exact token hash may read-and-rotate it; a losing concurrent caller is
- * rejected immediately rather than queued, since from its perspective this token really is about
- * to become unusable. TTL is a crash-safety net, not the primary release mechanism (`finally`
- * below is).
+ * Theft detection stays: once the replacement has itself been used (or signed out), presenting the
+ * old token again revokes all of the user's sessions.
  */
 async function refreshSession(refreshTokenValue: string | null) {
   if (!refreshTokenValue) {
     throw createHttpError(401, 'Refresh session not found')
   }
 
-  const tokenHash = hashToken(refreshTokenValue)
-  const lockKey = refreshRotationLockKey(tokenHash)
-  const lockAcquired = await kvSetNx(lockKey, '1', REFRESH_ROTATION_LOCK_TTL_SECONDS)
+  const record = await prisma.refreshToken.findUnique({
+    where: { tokenHash: hashToken(refreshTokenValue) },
+    include: { user: { include: authUserInclude } },
+  })
 
-  if (!lockAcquired) {
+  if (!record) {
     throw createHttpError(401, 'Refresh session is invalid')
   }
 
-  try {
-    const refreshTokenRecord = await prisma.refreshToken.findUnique({
-      where: {
-        tokenHash,
-      },
-      include: {
-        user: {
-          include: authUserInclude,
-        },
-      },
-    })
+  if (record.expiresAt <= new Date()) {
+    throw createHttpError(401, 'Refresh session has expired')
+  }
 
-    if (!refreshTokenRecord) {
-      throw createHttpError(401, 'Refresh session is invalid')
-    }
+  const nextRefreshToken = createSuccessorTokenValue(refreshTokenValue, env.jwtAccessSecret)
+  const nextTokenHash = hashToken(nextRefreshToken)
+  let nextExpiresAt = new Date(Date.now() + env.refreshTokenTtlDays * 24 * 60 * 60 * 1000)
 
-    if (refreshTokenRecord.revokedAt) {
-      // Reuse of a refresh token that was already rotated away is the standard signal of token
-      // theft under rotation: the legitimate client already exchanged this exact token for a
-      // newer one, so whoever just presented it again is not that client (stolen cookie/body
-      // token, replayed request, etc). Rather than just rejecting this one call, revoke every
-      // other still-active session for the user too — otherwise an attacker holding a stolen
-      // (but not-yet-rotated-by-them) token could keep the legitimate session's sibling tokens
-      // alive indefinitely while this branch quietly no-ops.
+  if (record.revokedAt) {
+    const successor = await prisma.refreshToken.findUnique({ where: { tokenHash: nextTokenHash } })
+
+    if (!successor || successor.revokedAt) {
       await prisma.refreshToken.updateMany({
-        where: { userId: refreshTokenRecord.userId, revokedAt: null },
+        where: { userId: record.userId, revokedAt: null },
         data: { revokedAt: new Date() },
       })
-
       throw createHttpError(401, 'Refresh session is invalid')
     }
 
-    if (refreshTokenRecord.expiresAt <= new Date()) {
-      throw createHttpError(401, 'Refresh session has expired')
+    if (Date.now() - record.revokedAt.getTime() > REFRESH_REPLAY_WINDOW_MS) {
+      throw createHttpError(401, 'Refresh session is invalid')
     }
 
-    if (!refreshTokenRecord.user.isActive) {
-      throw createHttpError(403, 'Your account is inactive. Contact support to continue')
+    nextExpiresAt = successor.expiresAt
+  }
+
+  if (!record.user.isActive) {
+    throw createHttpError(403, 'Your account is inactive. Contact support to continue')
+  }
+
+  if (!record.revokedAt) {
+    try {
+      await prisma.$transaction([
+        prisma.refreshToken.update({ where: { id: record.id }, data: { revokedAt: new Date() } }),
+        prisma.refreshToken.create({
+          data: { userId: record.userId, tokenHash: nextTokenHash, expiresAt: nextExpiresAt },
+        }),
+      ])
+    } catch (error) {
+      // Lost a race against the same token: its replacement exists already, so hand that out.
+      const successor = await findSuccessor(nextTokenHash)
+      if (!successor) {
+        throw error
+      }
+      if (successor.revokedAt) {
+        throw createHttpError(401, 'Refresh session is invalid')
+      }
+      nextExpiresAt = successor.expiresAt
     }
+  }
 
-    const nextRefreshToken = createRefreshTokenValue()
-    const nextRefreshTokenHash = hashToken(nextRefreshToken)
-    const nextExpiresAt = new Date(
-      Date.now() + env.refreshTokenTtlDays * 24 * 60 * 60 * 1000,
-    )
-
-    await prisma.$transaction([
-      prisma.refreshToken.update({
-        where: {
-          id: refreshTokenRecord.id,
-        },
-        data: {
-          revokedAt: new Date(),
-        },
-      }),
-      prisma.refreshToken.create({
-        data: {
-          userId: refreshTokenRecord.userId,
-          tokenHash: nextRefreshTokenHash,
-          expiresAt: nextExpiresAt,
-        },
-      }),
-    ])
-
-    return {
-      ...buildSessionResponse(
-        refreshTokenRecord.user,
-        signAccessToken(refreshTokenRecord.user),
-        nextExpiresAt.toISOString(),
-      ),
-      refreshToken: nextRefreshToken,
-    }
-  } finally {
-    await kvDel(lockKey)
+  return {
+    ...buildSessionResponse(record.user, signAccessToken(record.user), nextExpiresAt.toISOString()),
+    refreshToken: nextRefreshToken,
   }
 }
 
