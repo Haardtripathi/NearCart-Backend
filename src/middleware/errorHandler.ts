@@ -21,6 +21,20 @@ function describeValidationError(error: ZodError): string {
   return `Please check the ${label}.`
 }
 
+/**
+ * The database refused a duplicate that passed the service's own check — the same form sent twice
+ * at once (a double tap on Sign up). Not a server fault, so not a 500. Matched on the text as well
+ * as the code: the libSQL adapter sometimes passes SQLite's error through untranslated.
+ */
+function describeDuplicate(error: unknown): string | null {
+  const { code, message = '', meta } = (error ?? {}) as { code?: unknown; message?: string; meta?: unknown }
+  if (code !== 'P2002' && !/unique constraint failed/i.test(message)) return null
+  const where = `${message} ${JSON.stringify(meta ?? null)}`
+  if (/email/i.test(where)) return 'An account with this email already exists'
+  if (/phone/i.test(where)) return 'An account with this phone number already exists'
+  return 'This was already saved. Refresh to see it.'
+}
+
 const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
   if (error instanceof ZodError) {
     response.status(400).json({
@@ -32,6 +46,13 @@ const errorHandler: ErrorRequestHandler = (error, request, response, _next) => {
       })),
       meta: buildMeta(),
     })
+    return
+  }
+
+  const duplicate = describeDuplicate(error)
+  if (duplicate && typeof (error as HttpError).status !== 'number') {
+    console.warn(`[NearKart] Duplicate refused on ${request.method} ${request.originalUrl}`)
+    response.status(409).json({ success: false, message: duplicate, meta: buildMeta() })
     return
   }
 
