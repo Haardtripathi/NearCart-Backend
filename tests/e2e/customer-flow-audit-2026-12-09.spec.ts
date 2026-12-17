@@ -124,7 +124,8 @@ describe('customer cancel after the shop confirmed', () => {
     // for the same refusal depending only on webhook timing.
     const order = await placeOrder()
     await sendEvent({ externalOrderId: order.id, status: 'CONFIRMED', eventType: 'CONFIRMED' }).expect(200)
-    cancelMock.mockClear()
+    // The shop's side decides: only an order left unpacked for too long may go.
+    cancelMock.mockRejectedValueOnce(upstream409({ status: 'CONFIRMED', salesOrderId: 'so-1', orderNumber: 'SO-1' }))
 
     const response = await request(app)
       .post(`/api/orders/${order.id}/cancel`)
@@ -133,7 +134,19 @@ describe('customer cancel after the shop confirmed', () => {
     expect(response.status).toBe(409)
     expect(response.body.message).toMatch(/accepted by the shop/i)
     expect(response.body.details).toMatchObject({ code: 'ORDER_NOT_CANCELLABLE', status: 'ACCEPTED' })
-    expect(cancelMock).not.toHaveBeenCalled()
+  })
+
+  it('cancels an accepted order when the shop side agrees it waited too long', async () => {
+    const order = await placeOrder()
+    await sendEvent({ externalOrderId: order.id, status: 'CONFIRMED', eventType: 'CONFIRMED' }).expect(200)
+
+    const response = await request(app)
+      .post(`/api/orders/${order.id}/cancel`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+
+    expect(response.status).toBe(200)
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
+    expect(stored.status).toBe('CANCELLED')
   })
 
   it('learns the SalesOrder id from the refusal when the checkout push had "failed"', async () => {
