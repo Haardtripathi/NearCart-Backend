@@ -196,6 +196,12 @@ function mapOrderReviewSummary(review: OrderReview) {
   }
 }
 
+/** NearCart-Inventory deletes delivery photos after 90 days (DRIVER_PHOTO_RETENTION_DAYS there), so
+ *  from then on this order's link is dead. */
+function isDeliveryPhotoKept(deliveredAt: Date | null): boolean {
+  return deliveredAt == null || Date.now() - deliveredAt.getTime() < 90 * 24 * 60 * 60 * 1000
+}
+
 function mapOrder(order: OrderSource) {
   return {
     id: order.id,
@@ -237,7 +243,7 @@ function mapOrder(order: OrderSource) {
     placedAt: order.placedAt,
     acceptedAt: order.acceptedAt,
     deliveredAt: order.deliveredAt,
-    deliveryProofPhotoUrl: order.deliveryProofPhotoUrl ?? null,
+    deliveryProofPhotoUrl: isDeliveryPhotoKept(order.deliveredAt) ? (order.deliveryProofPhotoUrl ?? null) : null,
     driverName: order.driverName ?? null,
     driverPhone: order.driverPhone ?? null,
     driverVehicleType: order.driverVehicleType ?? null,
