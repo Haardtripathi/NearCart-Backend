@@ -1962,13 +1962,15 @@ interface InventoryOrderEventInput {
   rejectionReason?: string | null
 }
 
+/** `{shop}` becomes the shop's name: a basket from several shops is several orders, and "your order
+ *  is ready" didn't say which. */
 const ORDER_EVENT_NOTIFICATION_COPY: Record<
   InventoryOrderEventType,
   { title: string; body: string }
 > = {
-  CONFIRMED: { title: 'Order confirmed', body: 'Your order has been confirmed by the shop.' },
-  REJECTED: { title: 'Order declined', body: 'The shop was unable to accept your order.' },
-  READY: { title: 'Order ready', body: 'Your order is ready and awaiting a delivery partner.' },
+  CONFIRMED: { title: 'Order confirmed', body: '{shop} is getting your order ready.' },
+  REJECTED: { title: 'Order declined', body: "{shop} couldn't take your order." },
+  READY: { title: 'Order ready', body: 'Your order from {shop} is packed and waiting for a delivery partner.' },
   // Sent when an offer goes out — the driver has not said yes yet, so don't promise anyone.
   DRIVER_ASSIGNED: {
     title: 'Finding a delivery partner',
@@ -1976,24 +1978,24 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
   },
   DRIVER_ACCEPTED: {
     title: 'Delivery partner on the way',
-    body: 'Your delivery partner is on the way to pick up your order.',
+    body: 'Your delivery partner is going to {shop} to collect your order.',
   },
   DRIVER_UNASSIGNED: {
     title: 'Finding a new delivery partner',
-    body: 'Your previous delivery partner is no longer available — we are finding a new one for your order.',
+    body: "Your delivery partner couldn't make it. We're finding another one for your order from {shop}.",
   },
   OUT_FOR_DELIVERY: {
     title: 'Out for delivery',
-    body: 'Your order is on its way!',
+    body: 'Your order from {shop} is on its way!',
   },
-  DELIVERED: { title: 'Order delivered', body: 'Your order has been delivered. Enjoy!' },
+  DELIVERED: { title: 'Order delivered', body: 'Your order from {shop} has been delivered. Enjoy!' },
   AUTO_CANCELLED: {
     title: 'Order cancelled',
-    body: 'The shop did not confirm your order in time, so it was automatically cancelled.',
+    body: "{shop} didn't confirm your order in time, so it was cancelled.",
   },
   CANCELLED: {
     title: 'Order cancelled',
-    body: 'The shop has cancelled your order.',
+    body: '{shop} has cancelled your order.',
   },
   // Overwritten per-order in `applyInventoryOrderEvent` with the shop's name and the real item
   // counts — this generic wording is only a fallback for a payload with no proposal attached.
@@ -2026,7 +2028,7 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
   },
   DELIVERY_FAILED: {
     title: "Your order couldn't be delivered",
-    body: 'It is going back to the shop and the order has been cancelled.',
+    body: 'It is going back to {shop} and the order has been cancelled.',
   },
 }
 
@@ -2252,9 +2254,9 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     if (!input.assignedDriver) {
       return
     }
-    body = `${input.assignedDriver.fullName} is on the way to pick up your order.`
+    body = `${input.assignedDriver.fullName} is going to {shop} to collect your order.`
   } else if (input.eventType === 'REJECTED' && input.rejectionReason?.trim()) {
-    body = `The shop was unable to accept your order: ${input.rejectionReason.trim()}`
+    body = `{shop} couldn't take your order: ${input.rejectionReason.trim()}`
   } else if (input.eventType === 'DELIVERY_FAILED' && input.rejectionReason?.trim()) {
     body = `Reason: ${input.rejectionReason.trim()}. ${copy.body}`
   } else if (input.eventType === 'PHOTO_ITEMS_PRICED') {
@@ -2284,7 +2286,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
 
   await sendPushToCustomer(order.customerUserId, {
     title: copy.title,
-    body,
+    body: body.replace('{shop}', () => order.shopName),
     data: { orderId: order.id, eventType: input.eventType },
     channelId: 'order_alert',
   })

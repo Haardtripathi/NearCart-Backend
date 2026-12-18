@@ -60,7 +60,7 @@ describe('POST /internal/order-events — auto-cancel', () => {
       expect.any(String),
       expect.objectContaining({
         title: 'Order cancelled',
-        body: 'The shop did not confirm your order in time, so it was automatically cancelled.',
+        body: expect.stringMatching(/^Test Shop .+ didn't confirm your order in time, so it was cancelled\.$/),
         data: expect.objectContaining({ eventType: 'AUTO_CANCELLED' }),
       }),
     )

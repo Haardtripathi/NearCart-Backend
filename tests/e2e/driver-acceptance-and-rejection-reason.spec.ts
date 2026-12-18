@@ -64,6 +64,8 @@ async function detail(orderId: string, token: string) {
 describe('driver acceptance over the order-event webhook', () => {
   it('an offer is not announced; the accept is, and only for the current driver', async () => {
     const { orderId, token } = await placeOrder()
+    const shopName = (await detail(orderId, token)).shopName as string
+    expect(shopName).toBeTruthy()
     // The poll must not interfere: report "no signal" for driver fields.
     vi.mocked(getInventorySalesOrderStatus).mockResolvedValue({
       salesOrderId: 'so',
@@ -93,7 +95,7 @@ describe('driver acceptance over the order-event webhook', () => {
     expect(vi.mocked(sendPushToCustomer)).toHaveBeenCalledWith(
       expect.any(String),
       expect.objectContaining({
-        body: 'Ravi Kumar is on the way to pick up your order.',
+        body: `Ravi Kumar is going to ${shopName} to collect your order.`,
         data: expect.objectContaining({ eventType: 'DRIVER_ACCEPTED' }),
       }),
     )
@@ -154,7 +156,7 @@ describe('rejection reason', () => {
       expect.any(String),
       expect.objectContaining({
         title: 'Order declined',
-        body: 'The shop was unable to accept your order: Out of fresh milk today',
+        body: expect.stringMatching(/^Test Shop .+ couldn't take your order: Out of fresh milk today$/),
       }),
     )
     const item = await detail(orderId, token)
