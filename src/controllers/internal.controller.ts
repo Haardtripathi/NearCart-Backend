@@ -5,11 +5,13 @@ import {
   listLinkedShopsTodayStatus,
   updateLinkedShopsTodayStatus,
 } from '../services/internal-shop-status.service'
+import { saveInternalShopListing } from '../services/internal-shop-listing.service'
 import {
   applyInventoryOrderEvent,
   INVENTORY_ORDER_EVENT_TYPES,
 } from '../services/orders.service'
 import { kvDel, kvSetNx } from '../lib/kvStore'
+import { internalShopListingSchema } from '../validation/internal.validation'
 import { updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
 const orderEventSchema = z.object({
@@ -160,8 +162,21 @@ async function updateShopsTodayStatusHandler(
   }
 }
 
+async function saveShopListingHandler(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    response.status(200).json(await saveInternalShopListing(internalShopListingSchema.parse(request.body)))
+  } catch (error) {
+    next(error)
+  }
+}
+
 export {
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
+  saveShopListingHandler,
   updateShopsTodayStatusHandler,
 }

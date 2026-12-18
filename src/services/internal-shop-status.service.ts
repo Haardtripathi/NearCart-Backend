@@ -51,6 +51,8 @@ function mapShopTodayStatusItem(shop: Shop) {
     todayStatusUpdatedAt: shop.todayStatusUpdatedAt,
     openingTime: shop.openingTime,
     closingTime: shop.closingTime,
+    approvalStatus: shop.approvalStatus,
+    updatedAt: shop.updatedAt,
   }
 }
 
@@ -99,5 +101,5 @@ async function updateLinkedShopsTodayStatus(payload: InternalUpdateShopTodayStat
   return { items: updatedShops.map(mapShopTodayStatusItem) }
 }
 
-export { listLinkedShopsTodayStatus, updateLinkedShopsTodayStatus }
+export { listLinkedShopsTodayStatus, mapShopTodayStatusItem, updateLinkedShopsTodayStatus }
 export type { InternalShopScope, InternalUpdateShopTodayStatusInput }

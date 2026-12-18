@@ -3,6 +3,7 @@ import { Router } from 'express'
 import {
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
+  saveShopListingHandler,
   updateShopsTodayStatusHandler,
 } from '../controllers/internal.controller'
 import { requireInternalServiceAuth } from '../middleware/internalService'
@@ -13,5 +14,6 @@ router.use('/internal', requireInternalServiceAuth)
 router.post('/internal/order-events', receiveInventoryOrderEventHandler)
 router.get('/internal/shops/today-status', listShopsTodayStatusHandler)
 router.patch('/internal/shops/today-status', updateShopsTodayStatusHandler)
+router.put('/internal/shops/listing', saveShopListingHandler)
 
 export default router

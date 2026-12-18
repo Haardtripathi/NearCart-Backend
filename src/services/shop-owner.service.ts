@@ -444,6 +444,7 @@ async function assertShopOwnership(userId: string, shopId: string): Promise<void
 }
 
 export {
+  generateUniqueShopSlug,
   assertShopOwnership,
   buildShopTodayStatusData,
   createShop,
