@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import type { Order, OrderStatus, Shop, UserRole } from '@prisma/client'
 
@@ -424,12 +424,13 @@ async function createOrder(
 const CHECKOUT_GROUP_WINDOW_MS = 15 * 60 * 1000
 
 /**
- * The id tying together the per-shop orders of ONE checkout (each shop is its own POST /orders).
+ * The id tying together the shops priced as ONE trip (each shop is its own POST /orders).
  * New clients generate one and send it with every shop's call. For older clients it is derived:
  * this customer's most recent grouped order, placed in the last 15 minutes to the same drop point,
  * from a shop in this same basket, lends its id; otherwise a fresh one is minted. Runs under the
  * per-customer checkout lock, so a basket's calls are sequential and can't race each other.
- * Null for a single-shop checkout — there is nothing to group.
+ * The caller supplies the priced cluster, not the whole basket. Separately priced trips must
+ * not wait for each other's shops. Null for a standalone trip.
  */
 async function resolveCheckoutGroupId(input: {
   customerUserId: string
@@ -444,10 +445,11 @@ async function resolveCheckoutGroupId(input: {
     return null
   }
   if (input.clientGroupId) {
-    // Namespaced per customer so one customer can never join another's group by reusing an id.
-    // Capped at 64: NearCart-Inventory's bridge schema rejects a longer `delivery.checkoutGroupId`
-    // with a 400, and the client part alone may be up to 64 chars (orders.validation.ts).
-    return `${input.customerUserId.slice(-8)}-${input.clientGroupId}`.slice(0, 64)
+    // Hash the full identity to fit the bridge's 64-character limit without truncating away
+    // distinguishing client characters. A checkout can contain multiple separately priced trips.
+    return createHash('sha256').update(JSON.stringify([
+      input.customerUserId, input.clientGroupId, [...basket].sort(), input.latitude, input.longitude,
+    ])).digest('hex')
   }
 
   const recent = await prisma.order.findFirst({
@@ -547,7 +549,7 @@ async function createOrderLocked(
   const checkoutGroupId = await resolveCheckoutGroupId({
     customerUserId: options.customerUserId,
     clientGroupId: payload.checkoutGroupId ?? null,
-    basketShopIds: payload.basketShopIds ?? null,
+    basketShopIds: checkoutSnapshot.summary.deliveryCluster?.shopIds ?? null,
     latitude: effectiveLatitude,
     longitude: effectiveLongitude,
     placedAt,
@@ -867,6 +869,19 @@ async function syncOrderToInventoryBridge(
       payment: buildInventoryPaymentPayload(createdOrder, loyaltyDiscount),
       delivery: {
         checkoutGroupId: createdOrder.checkoutGroupId,
+        // A contact phone and a map pin can be shared by several households. Tie repeat
+        // orders to the signed-in account and the actual address, including flat details.
+        ...(createdOrder.customerUserId && {
+          dispatchRecipientKey: createHash('sha256').update(JSON.stringify([
+            createdOrder.customerUserId,
+            ...[
+              createdOrder.deliveryAddressLine1, createdOrder.deliveryAddressLine2,
+              createdOrder.area, createdOrder.city, createdOrder.pincode,
+            ].map((part) => part?.trim().toLowerCase().replace(/\s+/g, ' ') ?? ''),
+            createdOrder.latitude,
+            createdOrder.longitude,
+          ])).digest('hex'),
+        }),
         combinedDelivery: createdOrder.combinedDelivery,
         deliverySpeed: createdOrder.deliverySpeed,
       },
@@ -1338,6 +1353,7 @@ async function refreshOrderStatusFromInventory(
 ): Promise<{
   order: OrderWithRelations
   partialFulfilment: InventoryPartialFulfilment | null
+  deliveryEtaMinutes?: number | null
   noDriverCancelAt?: string | null
   notPackedCancelAt?: string | null
 }> {
@@ -1349,6 +1365,7 @@ async function refreshOrderStatusFromInventory(
     const bridgeStatus = await getInventorySalesOrderStatus(order.id)
     return {
       ...(await applyInventoryStatusSnapshot(order, bridgeStatus)),
+      deliveryEtaMinutes: bridgeStatus.deliveryEtaMinutes ?? null,
       noDriverCancelAt: bridgeStatus.noDriverCancelAt ?? null,
       notPackedCancelAt: bridgeStatus.notPackedCancelAt ?? null,
     }
@@ -1577,42 +1594,29 @@ const ACTIVE_TRACKING_STATUSES = new Set<OrderStatus>([
   'OUT_FOR_DELIVERY',
 ])
 
-/**
- * Adds a `tracking` block to a single order's detail response — the shop's own coordinates
- * (never exposed by `mapOrder` itself, which only carries the *delivery* lat/lng) plus a live
- * ETA figure, so the mobile order-tracking screen has everything it needs for a map + countdown
- * in one call instead of stitching together a separate shop lookup.
- *
- * There is no live driver GPS signal available to this backend (NearCart-Inventory tracks
- * `Driver.lastKnownLatitude/longitude` but does not expose it over the marketplace bridge — see
- * `driverName`/etc. on `Order` for what *is* available) — `tracking.shop` +
- * `tracking.deliveryEtaMinutes` is what the frontend uses to render an estimated, interpolated
- * position instead of a real one. Only computed for orders in an active, trackable state
- * (accepted through out-for-delivery); pending/terminal orders get `tracking: null` since there's
- * nothing useful to show on a map yet (shop hasn't confirmed) or ever again (delivered/cancelled/
- * rejected).
- */
-async function buildOrderTracking(order: OrderWithRelations) {
+/** Use the driver's remaining route once packed, and the shop estimate during preparation. */
+async function buildOrderTracking(order: OrderWithRelations, deliveryEtaMinutes: number | null) {
   if (!ACTIVE_TRACKING_STATUSES.has(order.status) || !order.shop) {
     return null
   }
 
   const { shop } = order
 
-  let etaMinutes: number | null = null
-  try {
-    const eta = await getDeliveryEtaMinutes({
-      shop,
-      customerLatitude: order.latitude,
-      customerLongitude: order.longitude,
-      mode: 'full',
-    })
-    etaMinutes = eta.etaMinutes
-  } catch (error) {
-    console.warn(
-      `[NearKart] Failed to compute live ETA for order ${order.orderNumber} tracking view:`,
-      error instanceof Error ? error.message : error,
-    )
+  let etaMinutes = deliveryEtaMinutes != null && Number.isFinite(deliveryEtaMinutes) && deliveryEtaMinutes > 0
+    ? deliveryEtaMinutes
+    : null
+  if (order.status === 'ACCEPTED' || order.status === 'PREPARING') {
+    try {
+      const eta = await getDeliveryEtaMinutes({
+        shop,
+        customerLatitude: order.latitude,
+        customerLongitude: order.longitude,
+        mode: 'full',
+      })
+      etaMinutes = eta.etaMinutes
+    } catch (error) {
+      console.warn(`[NearKart] Failed to estimate prep and delivery for order ${order.orderNumber}:`, error)
+    }
   }
 
   return {
@@ -1639,10 +1643,11 @@ async function reconcileOrderWithInventory(
 ): Promise<{
   order: OrderWithRelations
   partialFulfilment: InventoryPartialFulfilment | null
+  deliveryEtaMinutes: number | null
   noDriverCancelAt: string | null
   notPackedCancelAt: string | null
 }> {
-  const { order: polledOrder, partialFulfilment, noDriverCancelAt = null, notPackedCancelAt = null } = await refreshOrderStatusFromInventory(order)
+  const { order: polledOrder, partialFulfilment, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null } = await refreshOrderStatusFromInventory(order)
   let refreshedOrder = polledOrder
 
   if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
@@ -1656,7 +1661,7 @@ async function reconcileOrderWithInventory(
     }
   }
 
-  return { order: refreshedOrder, partialFulfilment, noDriverCancelAt, notPackedCancelAt }
+  return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt }
 }
 
 async function getOrderById(orderId: string, accessContext: OrderAccessContext) {
@@ -1675,7 +1680,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment, noDriverCancelAt, notPackedCancelAt } = await reconcileOrderWithInventory(order)
+  const { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt } = await reconcileOrderWithInventory(order)
 
   // Waited too long for packing or for a driver: the customer may cancel for free. The shop's side
   // decides (and re-checks on the cancel itself); this only drives the button.
@@ -1687,7 +1692,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
         ? ('NOT_PACKED' as const)
         : null
 
-  const tracking = await buildOrderTracking(refreshedOrder)
+  const tracking = await buildOrderTracking(refreshedOrder, deliveryEtaMinutes)
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(refreshedOrder.id)
 
   // `partialFulfilment` is read live from the shop's back office on every fetch and never

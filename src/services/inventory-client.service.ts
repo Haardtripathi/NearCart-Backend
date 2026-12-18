@@ -456,6 +456,7 @@ interface PushSalesOrderInput {
   // builds ignore unknown body keys, so this is safe to send before that side is deployed.
   delivery?: {
     checkoutGroupId: string | null
+    dispatchRecipientKey?: string
     combinedDelivery: boolean
     deliverySpeed: 'STANDARD' | 'SAVER'
   }
@@ -485,6 +486,8 @@ interface PushSalesOrderResponse {
 }
 
 interface InventorySalesOrderStatusResponse {
+  /** Estimated minutes remaining on the driver's current plan. */
+  deliveryEtaMinutes?: number | null
   /** When the customer may cancel because no driver has come; null/absent = not applicable. */
   noDriverCancelAt?: string | null
   /** When the customer may cancel because the shop confirmed but never packed it. */
