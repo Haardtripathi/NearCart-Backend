@@ -179,3 +179,32 @@ describe('rejection reason', () => {
     expect((await detail(auto.orderId, auto.token)).rejectionReason).toBeNull()
   })
 })
+
+describe("an order the driver couldn't deliver", () => {
+  it.each(['webhook', 'poll'])('is cancelled with nothing due and the reason shown (%s)', async (route) => {
+    const { orderId, token } = await placeOrder()
+    const returned = { status: 'RETURNED', rejectionReason: 'Customer not reachable' }
+    vi.mocked(getInventorySalesOrderStatus).mockResolvedValue({
+      salesOrderId: 'so',
+      orderNumber: 'SO-1',
+      ...(route === 'poll' ? returned : { status: 'OUT_FOR_DELIVERY' }),
+    } as never)
+    vi.mocked(sendPushToCustomer).mockClear()
+
+    if (route === 'webhook') {
+      await sendEvent({ externalOrderId: orderId, eventType: 'DELIVERY_FAILED', ...returned }).expect(200)
+      expect(vi.mocked(sendPushToCustomer)).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(sendPushToCustomer)).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          title: "Your order couldn't be delivered",
+          body: expect.stringContaining('Customer not reachable'),
+        }),
+      )
+    }
+
+    const item = await detail(orderId, token)
+    expect(item).toMatchObject({ status: 'CANCELLED', paymentStatus: 'PENDING', rejectionReason: 'Customer not reachable' })
+    expect(item.deliveredAt ?? null).toBeNull()
+  })
+})

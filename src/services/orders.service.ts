@@ -62,10 +62,8 @@ interface OrderAccessContext {
  *   DELIVERED           -> DELIVERED
  *   REJECTED            -> REJECTED
  *   CANCELLED           -> CANCELLED
- *   RETURNED            -> DELIVERED (NearCart's OrderStatus enum has no
- *                          post-delivery "returned" state; DELIVERED is the
- *                          closest terminal state. Revisit if returns need
- *                          their own customer-facing status later.)
+ *   RETURNED            -> CANCELLED (the driver couldn't hand it over and took
+ *                          it back to the shop: nothing received, nothing due)
  *
  * Unknown/unrecognized values fall back to `null` (no local status change)
  * rather than guessing, so an unexpected value from the bridge never
@@ -85,11 +83,11 @@ function mapInventorySalesOrderStatus(
     case 'OUT_FOR_DELIVERY':
       return 'OUT_FOR_DELIVERY'
     case 'DELIVERED':
-    case 'RETURNED':
       return 'DELIVERED'
     case 'REJECTED':
       return 'REJECTED'
     case 'CANCELLED':
+    case 'RETURNED':
       return 'CANCELLED'
     default:
       return null
@@ -1321,9 +1319,9 @@ async function recordRejectionReason(orderId: string, reason: string): Promise<v
   })
 }
 
-/** The reason the shop gave for rejecting this order, or null (not rejected / none given). */
+/** Why the shop rejected this order, or why the driver couldn't deliver it; otherwise null. */
 async function findRejectionReason(order: Pick<Order, 'id' | 'status'>): Promise<string | null> {
-  if (order.status !== 'REJECTED') {
+  if (order.status !== 'REJECTED' && order.status !== 'CANCELLED') {
     return null
   }
 
@@ -1494,7 +1492,11 @@ async function applyInventoryStatusSnapshot(
   }
 
   // Lost-webhook fallbacks for the two facts kept in AuditLog (see recordDriverAccepted).
-  if (hasForwardStatusMove && mappedStatus === 'REJECTED' && bridgeStatus.rejectionReason?.trim()) {
+  if (
+    hasForwardStatusMove &&
+    (mappedStatus === 'REJECTED' || bridgeStatus.status === 'RETURNED') &&
+    bridgeStatus.rejectionReason?.trim()
+  ) {
     await recordRejectionReason(order.id, bridgeStatus.rejectionReason)
   }
 
@@ -1929,6 +1931,8 @@ const INVENTORY_ORDER_EVENT_TYPES = [
   // The shop priced the photo items: the customer has to accept or remove them.
   'PHOTO_ITEMS_PRICED',
   'PHOTO_PRICES_EXPIRED',
+  // The driver couldn't hand the order over and is taking it back to the shop.
+  'DELIVERY_FAILED',
 ] as const
 
 type InventoryOrderEventType = (typeof INVENTORY_ORDER_EVENT_TYPES)[number]
@@ -1949,7 +1953,7 @@ interface InventoryOrderEventInput {
   deliveryProofPhotoUrl?: string | null
   /** DRIVER_ACCEPTED: when the driver accepted (ISO). */
   driverAcceptedAt?: string | null
-  /** REJECTED: the reason the shop gave — shown on the customer's order. */
+  /** REJECTED: the shop's reason. DELIVERY_FAILED: the driver's. Shown on the customer's order. */
   rejectionReason?: string | null
 }
 
@@ -2014,6 +2018,10 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
   PHOTO_PRICES_EXPIRED: {
     title: 'Order cancelled',
     body: "The prices for your photo items weren't accepted in time, so the order has been cancelled. Nothing will be charged.",
+  },
+  DELIVERY_FAILED: {
+    title: "Your order couldn't be delivered",
+    body: 'It is going back to the shop and the order has been cancelled.',
   },
 }
 
@@ -2199,7 +2207,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     }
   }
 
-  if (input.eventType === 'REJECTED' && mappedStatus === 'REJECTED' && input.rejectionReason?.trim()) {
+  if ((input.eventType === 'REJECTED' || input.eventType === 'DELIVERY_FAILED') && input.rejectionReason?.trim()) {
     await recordRejectionReason(order.id, input.rejectionReason)
   }
 
@@ -2242,6 +2250,8 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     body = `${input.assignedDriver.fullName} is on the way to pick up your order.`
   } else if (input.eventType === 'REJECTED' && input.rejectionReason?.trim()) {
     body = `The shop was unable to accept your order: ${input.rejectionReason.trim()}`
+  } else if (input.eventType === 'DELIVERY_FAILED' && input.rejectionReason?.trim()) {
+    body = `Reason: ${input.rejectionReason.trim()}. ${copy.body}`
   } else if (input.eventType === 'PHOTO_ITEMS_PRICED') {
     const lines = input.photoItems?.lines ?? []
     const priced = lines.filter((line) => line.status === 'PRICED')
