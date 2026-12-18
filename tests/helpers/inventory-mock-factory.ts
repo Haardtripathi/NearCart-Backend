@@ -59,6 +59,14 @@ function createInventoryClientMock() {
       applied: true,
     })),
 
+    // "Add more items" — specs that use it override this.
+    updateInventoryAddItems: vi.fn(async () => ({
+      salesOrderId: 'mock-sales-order',
+      orderNumber: 'MOCK-SO-0001',
+      status: 'PENDING',
+      addItems: null,
+    })),
+
     cancelSalesOrderInInventory: vi.fn(async () => ({
       salesOrderId: 'mock-sales-order',
       orderNumber: 'MOCK-SO-0001',

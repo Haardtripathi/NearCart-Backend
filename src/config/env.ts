@@ -162,6 +162,8 @@ const env = {
   deliveryClusterRadiusKm:
     Number.parseFloat(process.env.DELIVERY_CLUSTER_RADIUS_KM || '') || 1.5,
   deliveryExtraPickupFee: parseInteger(process.env.DELIVERY_EXTRA_PICKUP_FEE, 10),
+  // How long after checkout the customer may start adding forgotten items to the order.
+  addItemsStartSeconds: parseInteger(process.env.ADD_ITEMS_START_SECONDS, 60),
   // Number of reverse-proxy hops Express should trust when deriving the
   // client IP from X-Forwarded-For (e.g. 1 behind a single nginx/Render/
   // Railway/Heroku-style proxy). Defaults to 1 in production — nearly every

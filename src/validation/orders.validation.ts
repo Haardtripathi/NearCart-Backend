@@ -19,6 +19,15 @@ const photoItemSchema = z.object({
   photos: z.array(z.string().url().max(500)).min(1, 'Each photo item needs a photo').max(3),
 })
 
+const addItemsSchema = z.object({
+  /** Made once per attempt by the client, so a retry after a lost reply can't add twice. */
+  requestId: z.string().trim().regex(/^[A-Za-z0-9_-]{8,80}$/),
+  items: z
+    .array(cartValidationItemSchema.pick({ productId: true, variantId: true, quantity: true, expectedPrice: true }))
+    .min(1, 'Choose at least one item to add')
+    .max(MAX_CHECKOUT_ITEMS),
+})
+
 const checkoutPayloadSchema = z.object({
   shopId: z.string().trim().min(1, 'Shop identifier is required').max(MAX_ID_LENGTH),
   addressId: z.string().trim().max(MAX_ID_LENGTH).optional().or(z.literal('')),
@@ -128,12 +137,14 @@ const partialFulfilmentResponseSchema = z.object({
 type PartialFulfilmentResponseInput = z.infer<typeof partialFulfilmentResponseSchema>
 
 type CheckoutPayloadInput = z.infer<typeof checkoutPayloadSchema>
+type OrderAddItemsInput = z.infer<typeof addItemsSchema>
 type CheckoutItemInput = CheckoutPayloadInput['items'][number]
 
-export { checkoutPayloadSchema, partialFulfilmentResponseSchema, photoItemsResponseSchema }
+export { addItemsSchema, checkoutPayloadSchema, partialFulfilmentResponseSchema, photoItemsResponseSchema }
 
 export type {
   CheckoutItemInput,
   CheckoutPayloadInput,
+  OrderAddItemsInput,
   PartialFulfilmentResponseInput,
 }

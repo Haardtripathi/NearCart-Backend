@@ -1,6 +1,8 @@
 import { Router } from 'express'
 
 import {
+  addItemsHandler,
+  cancelAddItemsHandler,
   cancelOrderHandler,
   createOrderHandler,
   createOrderReviewHandler,
@@ -8,6 +10,7 @@ import {
   getCheckoutRequestHandler,
   respondToPartialFulfilmentHandler,
   respondToPhotoItemsHandler,
+  startAddItemsHandler,
 } from '../controllers/orders.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
 import { orderCreateRateLimiter } from '../middleware/rateLimit'
@@ -30,6 +33,10 @@ router.get('/orders/:orderId', requireAuth, getOrderByIdHandler)
 // realistically being used by the customer before a shop has acted.
 router.post('/orders/:orderId/cancel', requireAuth, cancelOrderHandler)
 router.post('/orders/:orderId/photo-items/respond', requireAuth, respondToPhotoItemsHandler)
+// "Add more items" right after checkout: hold the shop, add them (or never mind).
+router.post('/orders/:orderId/add-items/start', requireAuth, requireRole('CUSTOMER'), startAddItemsHandler)
+router.post('/orders/:orderId/add-items/cancel', requireAuth, requireRole('CUSTOMER'), cancelAddItemsHandler)
+router.post('/orders/:orderId/add-items', requireAuth, requireRole('CUSTOMER'), addItemsHandler)
 // The customer's answer to a shop's partial-fulfilment proposal ("the shop can only supply 3 of
 // your 5 items"). Role-gated to CUSTOMER and additionally ownership-checked in the service layer
 // (`assertOrderAccessible`), same as every other order route — this is the customer's own

@@ -13,6 +13,7 @@ import {
   recordLoyaltyRedemption,
   resolveLoyaltyRedemptionForCheckout,
 } from './loyalty.service'
+import { applyAddedItems, buildAddItemsView } from './add-items.service'
 import { getAuthoritativeCheckoutSnapshot } from './public-storefront.service'
 import {
   applyPhotoLines,
@@ -1356,6 +1357,7 @@ async function refreshOrderStatusFromInventory(
   deliveryEtaMinutes?: number | null
   noDriverCancelAt?: string | null
   notPackedCancelAt?: string | null
+  addItems?: unknown
 }> {
   if (!order.inventorySalesOrderId || TERMINAL_ORDER_STATUSES.has(order.status)) {
     return { order, partialFulfilment: null }
@@ -1368,6 +1370,7 @@ async function refreshOrderStatusFromInventory(
       deliveryEtaMinutes: bridgeStatus.deliveryEtaMinutes ?? null,
       noDriverCancelAt: bridgeStatus.noDriverCancelAt ?? null,
       notPackedCancelAt: bridgeStatus.notPackedCancelAt ?? null,
+      addItems: bridgeStatus.addItems,
     }
   } catch (error) {
     console.warn(
@@ -1413,8 +1416,10 @@ async function applyInventoryStatusSnapshot(
     return { order, partialFulfilment: null }
   }
 
-  // Shop prices for photo items (or their answer) that this side hasn't mirrored yet.
-  if (await applyPhotoLines(order.id, bridgeStatus.photoItems)) {
+  // Shop prices for photo items (or their answer), or items the customer added, that this side
+  // hasn't mirrored yet.
+  const photosChanged = await applyPhotoLines(order.id, bridgeStatus.photoItems)
+  if ((await applyAddedItems(order.id, bridgeStatus.addItems)) || photosChanged) {
     order = await prisma.order.findUniqueOrThrow({
       where: { id: order.id },
       include: { items: true, shop: true, review: true },
@@ -1646,8 +1651,9 @@ async function reconcileOrderWithInventory(
   deliveryEtaMinutes: number | null
   noDriverCancelAt: string | null
   notPackedCancelAt: string | null
+  addItems: unknown
 }> {
-  const { order: polledOrder, partialFulfilment, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null } = await refreshOrderStatusFromInventory(order)
+  const { order: polledOrder, partialFulfilment, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null, addItems } = await refreshOrderStatusFromInventory(order)
   let refreshedOrder = polledOrder
 
   if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
@@ -1661,7 +1667,7 @@ async function reconcileOrderWithInventory(
     }
   }
 
-  return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt }
+  return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems }
 }
 
 async function getOrderById(orderId: string, accessContext: OrderAccessContext) {
@@ -1680,7 +1686,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt } = await reconcileOrderWithInventory(order)
+  const { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems } = await reconcileOrderWithInventory(order)
 
   // Waited too long for packing or for a driver: the customer may cancel for free. The shop's side
   // decides (and re-checks on the cancel itself); this only drives the button.
@@ -1713,6 +1719,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
     tracking,
     loyaltyRedemption,
     partialFulfilment,
+    addItems: buildAddItemsView(refreshedOrder, addItems, partialFulfilment?.state === 'AWAITING_CUSTOMER'),
   }
 }
 
@@ -3004,6 +3011,8 @@ async function respondToPhotoItems(
 }
 
 export {
+  assertOrderAccessible,
+  reconcileOrderWithInventory,
   respondToPhotoItems,
   applyInventoryOrderEvent,
   INVENTORY_ORDER_EVENT_TYPES,

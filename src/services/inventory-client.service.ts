@@ -1,3 +1,4 @@
+import type { AddedLine } from './add-items.service'
 import env from '../config/env'
 import { createHttpError } from '../utils/httpError'
 
@@ -520,6 +521,8 @@ interface InventorySalesOrderStatusResponse {
   // `InventoryPartialFulfilment` below.
   partialFulfilment?: InventoryPartialFulfilment | null
   photoItems?: unknown
+  /** "Add more items" (see add-items.service.ts). null = never used; undefined = an older deployment. */
+  addItems?: unknown
 }
 
 /**
@@ -677,6 +680,22 @@ async function respondToInventoryPhotoItems(input: {
   )
 }
 
+type InventoryAddItemsAction =
+  | { action: 'start' | 'cancel' }
+  | { action: 'add'; requestId: string; lines: AddedLine[] }
+
+/** "Add more items": make the shop wait, call it off, or send the extra lines. All safe to repeat. */
+async function updateInventoryAddItems(input: {
+  organizationId: string
+  externalOrderId: string
+  action: InventoryAddItemsAction
+}): Promise<InventorySalesOrderStatusResponse> {
+  return inventoryRequest<InventorySalesOrderStatusResponse>(
+    `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/sales-orders/by-external/${input.externalOrderId}/add-items`,
+    { method: 'POST', body: input.action },
+  )
+}
+
 interface CancelSalesOrderResponse {
   salesOrderId: string | null
   orderNumber: string | null
@@ -749,6 +768,8 @@ async function sendInventoryShopOpenReminder(input: {
 
 export {
   respondToInventoryPhotoItems,
+  updateInventoryAddItems,
+  type InventoryAddItemsAction,
   cancelSalesOrderInInventory,
   getInventoryUpstreamErrors,
   checkInventoryAvailability,

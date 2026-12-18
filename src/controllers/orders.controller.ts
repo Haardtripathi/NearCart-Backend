@@ -12,7 +12,9 @@ import {
   respondToPhotoItems,
 } from '../services/orders.service'
 import { createOrderReview } from '../services/order-review.service'
+import { addOrderItems, cancelAddItems, startAddItems } from '../services/order-add-items.service'
 import {
+  addItemsSchema,
   checkoutPayloadSchema,
   photoItemsResponseSchema,
   partialFulfilmentResponseSchema,
@@ -171,7 +173,28 @@ async function respondToPhotoItemsHandler(
   }
 }
 
+const customerOf = (request: Request) => ({ userId: request.auth!.userId, role: request.auth!.role })
+
+async function startAddItemsHandler(request: Request, response: Response) {
+  const item = await startAddItems(request.params.orderId as string, customerOf(request))
+  response.status(200).json({ item, meta: buildMeta() })
+}
+
+async function cancelAddItemsHandler(request: Request, response: Response) {
+  const item = await cancelAddItems(request.params.orderId as string, customerOf(request))
+  response.status(200).json({ item, meta: buildMeta() })
+}
+
+async function addItemsHandler(request: Request, response: Response) {
+  const input = addItemsSchema.parse(request.body)
+  const item = await addOrderItems(request.params.orderId as string, customerOf(request), input)
+  response.status(200).json({ item, meta: buildMeta() })
+}
+
 export {
+  addItemsHandler,
+  cancelAddItemsHandler,
+  startAddItemsHandler,
   cancelOrderHandler,
   createOrderHandler,
   createOrderReviewHandler,
