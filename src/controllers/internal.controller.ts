@@ -11,6 +11,7 @@ import {
   INVENTORY_ORDER_EVENT_TYPES,
 } from '../services/orders.service'
 import { kvDel, kvSetNx } from '../lib/kvStore'
+import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
 import { internalShopListingSchema } from '../validation/internal.validation'
 import { updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
@@ -46,6 +47,8 @@ const orderEventSchema = z.object({
   partialFulfilment: z.unknown().optional(),
   // The shop's photo item prices, on PHOTO_ITEMS_PRICED. Same trusted channel as above.
   photoItems: z.unknown().optional(),
+  // CHAT_MESSAGE: which chat, and who wrote (null = the shop).
+  chat: z.object({ room: z.string(), senderName: z.string().nullable() }).nullable().optional(),
   // One id per event, identical on every retry of it (NearCart-Inventory retries a timed-out or
   // failed delivery up to 3 times). Optional: older Inventory builds don't send it.
   eventId: z.string().trim().min(1).max(100).optional(),
@@ -83,7 +86,8 @@ async function receiveInventoryOrderEventHandler(
   try {
     const payload = orderEventSchema.parse(request.body)
 
-    if (!KNOWN_ORDER_EVENT_TYPES.has(payload.eventType)) {
+    const isChatMessage = payload.eventType === 'CHAT_MESSAGE'
+    if (!isChatMessage && !KNOWN_ORDER_EVENT_TYPES.has(payload.eventType)) {
       // Acknowledge and drop. A non-2xx here would only make the sender retry and log warnings
       // for an event we legitimately have nothing to do with.
       console.warn(
@@ -101,9 +105,9 @@ async function receiveInventoryOrderEventHandler(
     }
 
     try {
-      await applyInventoryOrderEvent(
-        payload as Parameters<typeof applyInventoryOrderEvent>[0],
-      )
+      // A message changes nothing about the order, and also comes after it was delivered.
+      if (isChatMessage) await notifyCustomerOfChatMessage(payload.externalOrderId, payload.chat)
+      else await applyInventoryOrderEvent(payload as Parameters<typeof applyInventoryOrderEvent>[0])
     } catch (error) {
       // Not applied — release the claim so the sender's retry is processed instead of dropped.
       if (claim === 'claimed') {

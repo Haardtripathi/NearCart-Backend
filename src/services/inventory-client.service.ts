@@ -696,6 +696,19 @@ async function updateInventoryAddItems(input: {
   )
 }
 
+/** The customer's side of an order's chats; `path` is what comes after `/chats`. */
+async function callInventoryOrderChat<T>(
+  organizationId: string,
+  externalOrderId: string,
+  path: string,
+  options: Pick<InventoryRequestOptions, 'method' | 'body' | 'query'> = {},
+): Promise<T> {
+  return inventoryRequest<T>(
+    `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${organizationId}/sales-orders/by-external/${externalOrderId}/chats${path}`,
+    options,
+  )
+}
+
 interface CancelSalesOrderResponse {
   salesOrderId: string | null
   orderNumber: string | null
@@ -767,6 +780,7 @@ async function sendInventoryShopOpenReminder(input: {
 }
 
 export {
+  callInventoryOrderChat,
   respondToInventoryPhotoItems,
   updateInventoryAddItems,
   type InventoryAddItemsAction,
