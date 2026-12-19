@@ -26,7 +26,7 @@ import { buildMockAvailabilityResponse } from './inventory-mock-data'
 
 function createInventoryClientMock() {
   return {
-    callInventoryOrderChat: vi.fn(async () => ({ items: [] as unknown[] })),
+    callInventoryOrder: vi.fn(async () => ({ items: [] as unknown[] })),
     checkInventoryAvailability: vi.fn(async (input: {
       organizationId: string
       branchId: string

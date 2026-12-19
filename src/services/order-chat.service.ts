@@ -4,9 +4,7 @@
  * the customer's, passes the call on, and alerts the customer when someone writes to them.
  */
 import prisma from '../lib/prisma'
-import type { HttpError } from '../types/http'
-import { createHttpError } from '../utils/httpError'
-import { callInventoryOrderChat, getInventoryUpstreamErrors } from './inventory-client.service'
+import { callForOrder, loadCustomerOrderTarget, type OrderTarget } from './inventory-order-proxy.service'
 import { sendPushToCustomer } from './push-notification.service'
 
 const CUSTOMER_SHOP = 'CUSTOMER_SHOP'
@@ -18,62 +16,30 @@ interface ChatView {
   name: string
 }
 
-async function loadTarget(orderId: string, userId: string) {
-  const order = await prisma.order.findUnique({
-    where: { id: orderId },
-    select: {
-      id: true,
-      customerUserId: true,
-      shopName: true,
-      inventorySalesOrderId: true,
-      inventoryTargetOrganizationId: true,
-      shop: { select: { inventoryOrganizationId: true } },
-    },
-  })
-  if (!order || order.customerUserId !== userId) throw createHttpError(404, 'Order not found')
-  return { ...order, organizationId: order.inventoryTargetOrganizationId ?? order.shop?.inventoryOrganizationId ?? null }
-}
-
-type Target = Awaited<ReturnType<typeof loadTarget>>
-
-async function call<T>(order: Target, path: string, options: Parameters<typeof callInventoryOrderChat>[3] = {}): Promise<T> {
-  if (!order.inventorySalesOrderId || !order.organizationId) {
-    throw createHttpError(409, "The shop doesn't have this order yet. Please try again in a moment.", { code: 'NOT_READY' })
-  }
-  try {
-    return await callInventoryOrderChat<T>(order.organizationId, order.id, path, options)
-  } catch (error) {
-    // The apps word their message from the code (CHAT_CLOSED, TOO_MANY_MESSAGES).
-    const code = getInventoryUpstreamErrors(error)?.code
-    if (typeof code === 'string') (error as HttpError).details = { code }
-    throw error
-  }
-}
-
 /** The customer knows the shop by its NearCart name. */
-const withShopName = (chat: ChatView, order: Target) => (chat.kind === CUSTOMER_SHOP ? { ...chat, name: order.shopName } : chat)
+const withShopName = (chat: ChatView, order: OrderTarget) => (chat.kind === CUSTOMER_SHOP ? { ...chat, name: order.shopName } : chat)
 
 async function listOrderChats(orderId: string, userId: string) {
-  const order = await loadTarget(orderId, userId)
+  const order = await loadCustomerOrderTarget(orderId, userId)
   if (!order.inventorySalesOrderId) return { items: [] }
-  const { items } = await call<{ items: ChatView[] }>(order, '')
+  const { items } = await callForOrder<{ items: ChatView[] }>(order, 'chats')
   return { items: items.map((chat) => withShopName(chat, order)) }
 }
 
 async function readOrderChat(orderId: string, userId: string, room: string, query: { after?: number; before?: number }) {
-  const order = await loadTarget(orderId, userId)
-  const page = await call<{ chat: ChatView }>(order, `/${encodeURIComponent(room)}/messages`, { query })
+  const order = await loadCustomerOrderTarget(orderId, userId)
+  const page = await callForOrder<{ chat: ChatView }>(order, `chats/${encodeURIComponent(room)}/messages`, { query })
   return { ...page, chat: withShopName(page.chat, order) }
 }
 
 async function sendOrderChatMessage(orderId: string, userId: string, room: string, body: { clientMessageId: string; text: string }) {
-  const order = await loadTarget(orderId, userId)
-  return { item: await call<unknown>(order, `/${encodeURIComponent(room)}/messages`, { method: 'POST', body }) }
+  const order = await loadCustomerOrderTarget(orderId, userId)
+  return { item: await callForOrder<unknown>(order, `chats/${encodeURIComponent(room)}/messages`, { method: 'POST', body }) }
 }
 
 async function markOrderChatRead(orderId: string, userId: string, room: string, body: { seq: number }) {
-  const order = await loadTarget(orderId, userId)
-  return call<{ readSeq: number }>(order, `/${encodeURIComponent(room)}/read`, { method: 'POST', body })
+  const order = await loadCustomerOrderTarget(orderId, userId)
+  return callForOrder<{ readSeq: number }>(order, `chats/${encodeURIComponent(room)}/read`, { method: 'POST', body })
 }
 
 /** NearCart-Inventory reports a message from the shop or the driver. Says who, never what: it

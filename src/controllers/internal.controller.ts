@@ -12,6 +12,7 @@ import {
 } from '../services/orders.service'
 import { kvDel, kvSetNx } from '../lib/kvStore'
 import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
+import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
 import { internalShopListingSchema } from '../validation/internal.validation'
 import { updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
@@ -49,6 +50,8 @@ const orderEventSchema = z.object({
   photoItems: z.unknown().optional(),
   // CHAT_MESSAGE: which chat, and who wrote (null = the shop).
   chat: z.object({ room: z.string(), senderName: z.string().nullable() }).nullable().optional(),
+  // CASE_UPDATE: the customer's report that was answered.
+  orderCase: z.object({ id: z.string(), fromShop: z.boolean() }).nullable().optional(),
   // One id per event, identical on every retry of it (NearCart-Inventory retries a timed-out or
   // failed delivery up to 3 times). Optional: older Inventory builds don't send it.
   eventId: z.string().trim().min(1).max(100).optional(),
@@ -87,7 +90,8 @@ async function receiveInventoryOrderEventHandler(
     const payload = orderEventSchema.parse(request.body)
 
     const isChatMessage = payload.eventType === 'CHAT_MESSAGE'
-    if (!isChatMessage && !KNOWN_ORDER_EVENT_TYPES.has(payload.eventType)) {
+    const isCaseUpdate = payload.eventType === 'CASE_UPDATE'
+    if (!isChatMessage && !isCaseUpdate && !KNOWN_ORDER_EVENT_TYPES.has(payload.eventType)) {
       // Acknowledge and drop. A non-2xx here would only make the sender retry and log warnings
       // for an event we legitimately have nothing to do with.
       console.warn(
@@ -105,8 +109,9 @@ async function receiveInventoryOrderEventHandler(
     }
 
     try {
-      // A message changes nothing about the order, and also comes after it was delivered.
+      // Messages change nothing about the order, and also come after it was delivered.
       if (isChatMessage) await notifyCustomerOfChatMessage(payload.externalOrderId, payload.chat)
+      else if (isCaseUpdate) await notifyCustomerOfCaseUpdate(payload.externalOrderId, payload.orderCase)
       else await applyInventoryOrderEvent(payload as Parameters<typeof applyInventoryOrderEvent>[0])
     } catch (error) {
       // Not applied — release the claim so the sender's retry is processed instead of dropped.

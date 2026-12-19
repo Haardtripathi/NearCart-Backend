@@ -18,11 +18,11 @@ import request from 'supertest'
 import app from '../../src/app'
 import env from '../../src/config/env'
 import prisma from '../../src/lib/prisma'
-import { callInventoryOrderChat } from '../../src/services/inventory-client.service'
+import { callInventoryOrder } from '../../src/services/inventory-client.service'
 import { sendPushToCustomer } from '../../src/services/push-notification.service'
 import { createApprovedShop, registerVerifiedCustomer } from '../helpers/fixtures'
 
-const bridge = vi.mocked(callInventoryOrderChat)
+const bridge = vi.mocked(callInventoryOrder)
 const push = vi.mocked(sendPushToCustomer)
 let id: string
 let token: string
@@ -56,7 +56,7 @@ describe('order chat, customer side', () => {
     bridge.mockResolvedValueOnce({ seq: 1 })
     const sent = await request(app).post(`/api/orders/${id}/chats/CUSTOMER_SHOP/messages`).set(as(token)).send(message)
     expect([sent.status, sent.body.item.seq]).toEqual([201, 1])
-    expect(bridge).toHaveBeenLastCalledWith(expect.any(String), id, '/CUSTOMER_SHOP/messages', { method: 'POST', body: message })
+    expect(bridge).toHaveBeenLastCalledWith(expect.any(String), id, 'chats/CUSTOMER_SHOP/messages', { method: 'POST', body: message })
   })
 
   it('lets nobody else in', async () => {

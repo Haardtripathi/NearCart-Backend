@@ -31,7 +31,11 @@ interface BridgePhotoItems {
 
 /** Only photos this customer uploaded through us may be attached to an order. */
 function assertOwnPhotoUrls(customerUserId: string, items: PhotoItemInput[]): void {
-  for (const url of items.flatMap((item) => item.photos)) {
+  assertOwnPhotos(customerUserId, items.flatMap((item) => item.photos))
+}
+
+function assertOwnPhotos(customerUserId: string, urls: string[]): void {
+  for (const url of urls) {
     if (!isOwnPhotoUrl(customerUserId, url)) {
       throw createHttpError(400, 'One of the photos could not be used. Please add it again.', {
         code: 'INVALID_ORDER_PHOTO',
@@ -172,6 +176,7 @@ async function applyPhotoLines(orderId: string, value: unknown): Promise<boolean
 }
 
 export {
+  assertOwnPhotos,
   applyPhotoLines,
   assertOwnPhotoUrls,
   parsePhotoUrls,
