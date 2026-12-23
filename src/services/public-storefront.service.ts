@@ -62,6 +62,10 @@ const PUBLIC_MAPPED_SHOP_WHERE = {
 // now read the same env value. A shop owner may still set a larger radius for their own shop.
 const DEFAULT_SHOP_MATCH_RADIUS_KM = env.defaultServiceRadiusKm
 
+// `includeNearby`: how far from the customer a shop that can't deliver to them is still shown,
+// greyed out as "Too far to deliver".
+const TOO_FAR_SHOPS_WITHIN_KM = 6
+
 // v1 bounded-fan-out tuning — see searchPublicCatalog/listTrendingProducts. No cross-shop
 // search index exists; this trades completeness for a hard ceiling on concurrent outbound
 // calls to the NearCart-Inventory bridge per customer request.
@@ -663,14 +667,18 @@ function buildBoundingBoxWhere(
  *
  * Splitting it that way matters because one shop configuring a 500km radius would otherwise
  * force every customer's pre-filter out to 500km and make it useless.
+ *
+ * `everyShopWithinKm` widens the first box, to also read shops that don't deliver this far.
  */
 async function buildServiceRangePrefilter(
   customerCoordinates: CustomerCoordinates,
+  everyShopWithinKm = 0,
 ): Promise<Prisma.ShopWhereInput> {
   const widestRadiusKm = await getWidestServiceRadiusKm()
-  const nearBox = buildBoundingBoxWhere(customerCoordinates, DEFAULT_SHOP_MATCH_RADIUS_KM)
+  const nearRadiusKm = Math.max(DEFAULT_SHOP_MATCH_RADIUS_KM, everyShopWithinKm)
+  const nearBox = buildBoundingBoxWhere(customerCoordinates, nearRadiusKm)
 
-  if (widestRadiusKm <= DEFAULT_SHOP_MATCH_RADIUS_KM) {
+  if (widestRadiusKm <= nearRadiusKm) {
     return nearBox
   }
 
@@ -679,7 +687,7 @@ async function buildServiceRangePrefilter(
       nearBox,
       {
         AND: [
-          { serviceRadiusKm: { gt: DEFAULT_SHOP_MATCH_RADIUS_KM } },
+          { serviceRadiusKm: { gt: nearRadiusKm } },
           buildBoundingBoxWhere(customerCoordinates, widestRadiusKm),
         ],
       },
@@ -704,11 +712,37 @@ function resolveShopListPagination(pagination?: ShopListPagination | null): {
   return { page: Math.max(pagination?.page ?? 1, 1), limit }
 }
 
+interface ShopListFilters {
+  search?: string | null
+  category?: string | null
+  city?: string | null
+  // Also list shops nearby that can't deliver to this customer, marked `deliversToYou: false`.
+  // Opt-in, so installed apps never show a shop that can't deliver. Needs coordinates.
+  includeNearby?: boolean
+}
+
+/**
+ * Splits shops into those that deliver to the customer and those close by that don't (out of
+ * their own radius, or pickup only), each nearest first.
+ */
+function splitByDelivery(shops: PublicShopSummaryRow[], customerCoordinates: CustomerCoordinates) {
+  const delivering = filterShopsInServiceRange(shops, customerCoordinates).filter(
+    (shop) => shop.deliveryEnabled,
+  )
+  const deliveringIds = new Set(delivering.map((shop) => shop.id))
+  const nearby = filterShopsWithinKm(shops, customerCoordinates, () => TOO_FAR_SHOPS_WITHIN_KM).filter(
+    (shop) => !deliveringIds.has(shop.id),
+  )
+
+  return { listed: [...delivering, ...nearby], deliveringIds }
+}
+
 async function computePublicShops(
   customerCoordinates: CustomerCoordinates | null | undefined,
-  filters: { search?: string | null; category?: string | null; city?: string | null } | undefined,
+  filters: ShopListFilters | undefined,
   pagination: { page: number; limit: number },
 ) {
+  const includeNearby = Boolean(filters?.includeNearby && customerCoordinates)
   const searchWords = filters?.search ? parseShopSearch(filters.search) : null
   const where: Prisma.ShopWhereInput = {
     ...PUBLIC_MAPPED_SHOP_WHERE,
@@ -716,7 +750,9 @@ async function computePublicShops(
     // replace the first. Near a location the search runs in JS below instead, over the few shops
     // in range, where a small typing slip can be forgiven.
     AND: [
-      customerCoordinates ? await buildServiceRangePrefilter(customerCoordinates) : {},
+      customerCoordinates
+        ? await buildServiceRangePrefilter(customerCoordinates, includeNearby ? TOO_FAR_SHOPS_WITHIN_KM : 0)
+        : {},
       searchWords && !customerCoordinates ? buildShopSearchWhere(searchWords) : {},
     ],
     ...(filters?.category ? { category: filters.category } : {}),
@@ -752,19 +788,39 @@ async function computePublicShops(
   // `distanceKm` field.
   let scopedShops = shops
   let matchedTotal = unscopedTotal
+  let deliveringIds = new Set<string>()
+  let deliveringTotal = 0
 
   if (customerCoordinates) {
-    const inRange = filterShopsInServiceRange(shops, customerCoordinates)
+    let inRange: PublicShopSummaryRow[]
+
+    if (includeNearby) {
+      const split = splitByDelivery(shops, customerCoordinates)
+      inRange = split.listed
+      deliveringIds = split.deliveringIds
+    } else {
+      inRange = filterShopsInServiceRange(shops, customerCoordinates)
+    }
+
     const matching = searchWords ? filterShopsBySearch(inRange, searchWords) : inRange
 
     matchedTotal = matching.length
+    deliveringTotal = matching.filter((shop) => deliveringIds.has(shop.id)).length
     scopedShops = matching.slice(
       (pagination.page - 1) * pagination.limit,
       pagination.page * pagination.limit,
     )
   }
 
-  const items = await buildPublicShopCards(scopedShops, customerCoordinates)
+  const cards = await buildPublicShopCards(scopedShops, customerCoordinates)
+  const items = includeNearby
+    ? cards.map((card) =>
+        deliveringIds.has(card.id)
+          ? { ...card, deliversToYou: true }
+          : // Nothing to charge and no time to promise for a delivery that can't happen.
+            { ...card, deliversToYou: false, deliveryFee: null, etaRange: null, liveEstimatedDeliveryMinutes: null },
+      )
+    : cards
 
   return {
     items,
@@ -773,6 +829,7 @@ async function computePublicShops(
       // is the new field that knows about the ones beyond this page.
       total: items.length,
       matched: matchedTotal,
+      ...(includeNearby ? { matchedDelivering: deliveringTotal } : {}),
       page: pagination.page,
       limit: pagination.limit,
       hasMore: pagination.page * pagination.limit < matchedTotal,
@@ -789,7 +846,7 @@ async function computePublicShops(
  */
 async function listPublicShops(
   customerCoordinates?: CustomerCoordinates | null,
-  filters?: { search?: string | null; category?: string | null; city?: string | null },
+  filters?: ShopListFilters,
   pagination?: ShopListPagination | null,
 ) {
   const resolvedPagination = resolveShopListPagination(pagination)
@@ -802,6 +859,7 @@ async function listPublicShops(
     filters?.city ?? null,
     resolvedPagination.page,
     resolvedPagination.limit,
+    Boolean(filters?.includeNearby && customerCoordinates),
   ])
 
   return getCachedJson(cacheKey, SHOP_LIST_CACHE_TTL_SECONDS, () =>
@@ -873,6 +931,14 @@ function filterShopsInServiceRange<T extends GeoScopedShop>(
   shops: T[],
   customerCoordinates: CustomerCoordinates,
 ): T[] {
+  return filterShopsWithinKm(shops, customerCoordinates, effectiveServiceRadiusKm)
+}
+
+function filterShopsWithinKm<T extends GeoScopedShop>(
+  shops: T[],
+  customerCoordinates: CustomerCoordinates,
+  radiusKmOf: (shop: T) => number,
+): T[] {
   return shops
     .filter((shop) => shop.latitude != null && shop.longitude != null)
     .map((shop) => ({
@@ -884,7 +950,7 @@ function filterShopsInServiceRange<T extends GeoScopedShop>(
         shop.longitude as number,
       ),
     }))
-    .filter(({ shop, distanceKm }) => distanceKm <= effectiveServiceRadiusKm(shop))
+    .filter(({ shop, distanceKm }) => distanceKm <= radiusKmOf(shop))
     .sort((a, b) => a.distanceKm - b.distanceKm)
     .map(({ shop }) => shop)
 }

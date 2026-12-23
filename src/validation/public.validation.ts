@@ -46,6 +46,8 @@ const shopListQuerySchema = shopGeoQuerySchema.extend({
   city: boundedOptionalTrimmedString,
   page: z.coerce.number().int().min(1).optional(),
   limit: z.coerce.number().int().min(1).max(100).optional(),
+  // Only with lat/lng: also list close shops that can't deliver here, marked `deliversToYou: false`.
+  includeNearby: boundedOptionalTrimmedString.transform((value) => value === '1' || value === 'true'),
 })
 
 const publicSearchQuerySchema = shopGeoQuerySchema.extend({

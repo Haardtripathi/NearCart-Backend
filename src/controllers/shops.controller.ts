@@ -24,6 +24,7 @@ async function listShops(
         search: query.search || undefined,
         category: query.category || undefined,
         city: query.city || undefined,
+        includeNearby: query.includeNearby,
       },
       { page: query.page, limit: query.limit },
     )
