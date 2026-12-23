@@ -27,13 +27,28 @@ describe('rate-limit scope', () => {
     expect(statuses).not.toContain(429)
   })
 
-  it('still throttles the public catalog surface', async () => {
-    let throttled = false
-    for (let index = 0; index < 125 && !throttled; index += 1) {
+  // Many customers on one mobile network share an IP, and one typed search sends several requests.
+  it('lets a busy network browse, but still has a limit', async () => {
+    const statuses: number[] = []
+    let limit: string | undefined
+    for (let index = 0; index < 130; index += 1) {
       const response = await request(app).get('/api/public/categories')
-      throttled = response.status === 429
+      statuses.push(response.status)
+      limit = response.headers['ratelimit-limit']
     }
 
-    expect(throttled).toBe(true)
+    expect(statuses).not.toContain(429)
+    expect(limit).toBe('900')
+  })
+
+  it('throttles address lookups sooner, because each one costs Google Maps quota', async () => {
+    let throttledAt = 0
+    for (let index = 1; index <= 125 && !throttledAt; index += 1) {
+      // No search text: refused before anything is sent to Google.
+      const response = await request(app).get('/api/location/autocomplete')
+      if (response.status === 429) throttledAt = index
+    }
+
+    expect(throttledAt).toBe(121)
   })
 })

@@ -89,13 +89,24 @@ const otpRateLimiter = buildRateLimiter('otp', {
 })
 
 /**
- * General-purpose limiter for other public/unauthenticated surfaces
- * (location/maps proxy, public catalog browsing) — generous, mainly to cap
- * abusive scripted traffic and protect the Google Maps API key's quota.
+ * Limiter for the location/maps proxy: every call costs Google Maps quota.
  */
-const publicApiRateLimiter = buildRateLimiter('public-api', {
+const locationRateLimiter = buildRateLimiter('public-api', {
   windowMs: 15 * 60 * 1000,
   max: 120,
+  message: {
+    success: false,
+    message: 'Too many requests. Please try again later.',
+  },
+})
+
+/**
+ * Limiter for browsing shops and products. Customers on one mobile network or Wi-Fi often share a
+ * single IP, and typing one search sends several requests, so this only stops scripted traffic.
+ */
+const publicApiRateLimiter = buildRateLimiter('public-browse', {
+  windowMs: 15 * 60 * 1000,
+  max: 900,
   message: {
     success: false,
     message: 'Too many requests. Please try again later.',
@@ -112,6 +123,7 @@ const orderPhotoRateLimiter = buildRateLimiter('order-photos', {
 export {
   orderPhotoRateLimiter,
   authRateLimiter,
+  locationRateLimiter,
   orderCreateRateLimiter,
   otpRateLimiter,
   publicApiRateLimiter,
