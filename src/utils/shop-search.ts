@@ -12,7 +12,8 @@ interface SearchableShop {
   city: string
 }
 
-// Words people type around the thing they want. Ignored unless they are all that was typed.
+// Words people type around the thing they want. When they are all that was typed, they are searched
+// for like any other word ("store" finds "Medical Store"); see filterShopsBySearch for "near me".
 const FILLER_WORDS = new Set(['shop', 'store', 'near', 'nearby', 'nearest', 'me', 'my', 'in', 'the', 'and', 'of', 'for'])
 
 function normalise(text: string): string {
@@ -81,7 +82,8 @@ function isCloseTo(word: string, shopWord: string): boolean {
 
 /**
  * The shops matching every word, in the order given. Shops matching only with a typing slip are
- * returned just when nothing matches as typed, so "milk" never drags in "Silk House".
+ * returned just when nothing matches as typed, so "milk" never drags in "Silk House". "Shops near
+ * me" names nothing to look for, so it lists every shop given (they are the nearby ones).
  */
 function filterShopsBySearch<T extends SearchableShop>(shops: T[], words: string[]): T[] {
   const indexed = shops.map((shop) => {
@@ -94,11 +96,11 @@ function filterShopsBySearch<T extends SearchableShop>(shops: T[], words: string
   )
   if (exact.length > 0) return exact.map(({ shop }) => shop)
 
-  return indexed
-    .filter(({ text, shopWords }) =>
-      words.every((word) => text.includes(word) || shopWords.some((shopWord) => isCloseTo(word, shopWord))),
-    )
-    .map(({ shop }) => shop)
+  const close = indexed.filter(({ text, shopWords }) =>
+    words.every((word) => text.includes(word) || shopWords.some((shopWord) => isCloseTo(word, shopWord))),
+  )
+  if (close.length === 0 && words.every((word) => FILLER_WORDS.has(word))) return shops
+  return close.map(({ shop }) => shop)
 }
 
 export { buildShopSearchWhere, filterShopsBySearch, parseShopSearch }

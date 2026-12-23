@@ -28,6 +28,13 @@ describe('shop search', () => {
     expect(find('haldirams')).toEqual(['Haldiram’s Sweets'])
   })
 
+  it('lists every nearby shop when only filler words were typed', () => {
+    expect(find('shops near me')).toHaveLength(shops.length)
+    expect(find('near me')).toHaveLength(shops.length)
+    // A shop really called that still wins.
+    expect(filterShopsBySearch([...shops, shop('Medical Store', 'Pharmacy')], parseShopSearch('store'))).toHaveLength(1)
+  })
+
   it('forgives a small slip, but only when nothing matches as typed', () => {
     expect(find('pharmcay')).toEqual(['Apollo'])
     expect(find('shivrnjani dairi')).toEqual(['Radhe Dairy'])
