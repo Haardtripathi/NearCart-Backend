@@ -283,6 +283,11 @@ async function buildPublicShopDetail(
     )),
     averageRating: rating.averageRating,
     reviewCount: rating.reviewCount,
+    // So the page of a shop opened from the grey "Too far to deliver" pins can say so instead of
+    // letting the customer fill a cart that checkout refuses. Same rule as `assertWithinServiceArea`.
+    ...(customerCoordinates && shop.latitude != null && shop.longitude != null
+      ? { deliversToYou: shop.deliveryEnabled && filterShopsInServiceRange([shop], customerCoordinates).length > 0 }
+      : {}),
   }
 }
 

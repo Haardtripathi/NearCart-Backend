@@ -94,6 +94,13 @@ describe('shops too far to deliver', () => {
     expect(response.body.items[0]).not.toHaveProperty('deliversToYou')
   })
 
+  it('are marked on their own page too, when the location is known', async () => {
+    const page = (query = {}) => request(app).get(`/api/public/shops/${tooFar.shopSlug}`).query(query)
+    expect((await page({ lat: HOME.latitude, lng: HOME.longitude })).body.item.deliversToYou).toBe(false)
+    expect((await page({ lat: tooFar.latitude, lng: HOME.longitude })).body.item.deliversToYou).toBe(true)
+    expect((await page()).body.item).not.toHaveProperty('deliversToYou')
+  })
+
   it('still cannot be ordered from', async () => {
     const customer = await registerVerifiedCustomer()
     const items = [{ productId: 'p1', quantity: 1 }]
