@@ -202,6 +202,7 @@ describe('product search for the map', () => {
       const all =
         input.organizationId === nearOrg
           ? [
+              product('kool', 'Amul Kool Café', 25, 'Milk'),
               product('choc', 'Amul Milk Chocolate', 45, 'Chocolates'),
               product('toned', 'Amul Taaza Toned Milk', 29, 'Milk'),
               product('other', 'Mother Dairy Milk', 30, 'Milk'),
@@ -209,7 +210,7 @@ describe('product search for the map', () => {
           : input.organizationId === nextDoorOrg
             ? [product('gold', 'Amul Gold Milk', 34, 'Milk')]
             : []
-      const items = all.filter((item) => item.name.toLowerCase().includes((input.search ?? '').toLowerCase()))
+      const items = all.filter((item) => `${item.name} ${item.category?.name}`.toLowerCase().includes((input.search ?? '').toLowerCase()))
       return {
         items: items.slice(0, input.limit),
         pagination: { page: 1, limit: input.limit ?? 20, totalItems: items.length, totalPages: 1 },
@@ -223,10 +224,11 @@ describe('product search for the map', () => {
 
     const response = await request(app).get('/api/public/search').query({ ...AT, q: 'Amul milk', limit: 60 })
     expect(response.status).toBe(200)
-    // Milk before chocolate; another brand's milk is not "Amul milk".
+    // Milk before a milk drink before chocolate; another brand's milk is not "Amul milk".
     expect(response.body.items.map((item: Card) => item.name)).toEqual([
       'Amul Taaza Toned Milk',
       'Amul Gold Milk',
+      'Amul Kool Café',
       'Amul Milk Chocolate',
     ])
     expect(response.body.items[0]).toMatchObject({ price: 29, shop: await card(near) })
@@ -237,6 +239,6 @@ describe('product search for the map', () => {
       deliveryFee: 36,
       etaRange: { minMinutes: 25, maxMinutes: 40 },
     })
-    expect(response.body.meta.perShopTotals).toMatchObject({ [near.shopId]: 2, [nextDoor.shopId]: 1 })
+    expect(response.body.meta.perShopTotals).toMatchObject({ [near.shopId]: 3, [nextDoor.shopId]: 1 })
   })
 })

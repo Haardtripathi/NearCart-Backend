@@ -1169,10 +1169,14 @@ function searchRelevance(item: InventoryCatalogItem, query: string): number {
   const hasPhrase = (words: string[]) =>
     words.some((_, start) => qWords.every((word, offset) => words[start + offset] === word))
 
-  if (categoryWords.join(' ') === q) return 100
-  if (hasPhrase(categoryWords)) return 60
+  // Decides only between equals: "amul milk" lists Amul Taaza Toned Milk before Amul Kool Café,
+  // which is in the same category but has no "milk" in its name.
+  const named = qWords.every((word) => nameWords.includes(word)) ? 1 : 0
+
+  if (categoryWords.join(' ') === q) return 100 + named
+  if (hasPhrase(categoryWords)) return 60 + named
   // "amul milk": the thing itself is the last word, so milk from Amul before Amul milk chocolate.
-  if (qWords.length > 1 && categoryWords.join(' ') === qWords[qWords.length - 1]) return 55
+  if (qWords.length > 1 && categoryWords.join(' ') === qWords[qWords.length - 1]) return 55 + named
   if (nameWords.slice(-qWords.length).join(' ') === q) return 50
   if (hasPhrase(nameWords)) return 40
   if (nameWords.some((word) => word.startsWith(qWords[0]))) return 20
