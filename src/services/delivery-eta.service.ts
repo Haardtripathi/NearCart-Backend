@@ -24,6 +24,15 @@ const QUEUE_DELAY_CAP_MINUTES = 30
 const MIN_ETA_MINUTES = 15
 const MAX_ETA_MINUTES = 90
 
+// Weather multiplier when it isn't looked up live (list views, or no weather key).
+const DEFAULT_WEATHER_MULTIPLIER = 1.1
+
+// `etaRange`: how far above the formula's single number the range reaches, and its limits.
+const FORMULA_RANGE_SPREAD = 1.3
+const RANGE_STEP_MINUTES = 5
+const MIN_RANGE_START_MINUTES = 10
+const MAX_RANGE_END_MINUTES = 180
+
 type EtaShop = Pick<
   Shop,
   | 'latitude'
@@ -52,6 +61,76 @@ interface DeliveryEtaResult {
   distanceKm: number | null
   weatherCondition: string
   queueDelayMinutes: number
+}
+
+interface EtaRange {
+  minMinutes: number
+  maxMinutes: number
+}
+
+/** What a shop's recent delivered orders took — see `shop-delivery-times.service.ts`. */
+interface DeliveryTimes {
+  fastMinutes: number
+  slowMinutes: number
+  // Travel part of a typical one of those orders; null when their addresses had no location.
+  typicalTravelMinutes: number | null
+}
+
+function percentile(values: number[], fraction: number): number {
+  const sorted = [...values].sort((a, b) => a - b)
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * fraction) - 1))]
+}
+
+function travelMinutesForDistance(
+  distanceKm: number,
+  weatherMultiplier = DEFAULT_WEATHER_MULTIPLIER,
+): number {
+  return (distanceKm / AVERAGE_DELIVERY_SPEED_KMH) * 60 * weatherMultiplier
+}
+
+/**
+ * The delivery time shown to customers as a range, in steps of 5 minutes.
+ *
+ *  - With enough recent orders (`history`): the 20th to 80th percentile of what they really took,
+ *    so 8 in 10 orders arrive by the upper number. Shifted by how much farther or nearer this
+ *    customer is than those customers were.
+ *  - Otherwise the live formula: from its number to 30% above it, because it assumes a rider is
+ *    free straight away.
+ *  - Null when there is neither history nor a distance: prep time alone is not a delivery time.
+ */
+function buildEtaRange(input: {
+  etaMinutes: number
+  distanceKm: number | null
+  history?: DeliveryTimes | null
+}): EtaRange | null {
+  const { history, distanceKm } = input
+  let from: number
+  let to: number
+
+  if (history) {
+    const shift =
+      distanceKm != null && history.typicalTravelMinutes != null
+        ? travelMinutesForDistance(distanceKm) - history.typicalTravelMinutes
+        : 0
+    from = history.fastMinutes + shift
+    to = history.slowMinutes + shift
+  } else if (distanceKm != null) {
+    from = input.etaMinutes
+    to = input.etaMinutes * FORMULA_RANGE_SPREAD
+  } else {
+    return null
+  }
+
+  const minMinutes = Math.max(
+    MIN_RANGE_START_MINUTES,
+    Math.floor(from / RANGE_STEP_MINUTES) * RANGE_STEP_MINUTES,
+  )
+  const maxMinutes = Math.min(
+    MAX_RANGE_END_MINUTES,
+    Math.max(minMinutes + RANGE_STEP_MINUTES, Math.ceil(to / RANGE_STEP_MINUTES) * RANGE_STEP_MINUTES),
+  )
+
+  return { minMinutes: Math.min(minMinutes, maxMinutes - RANGE_STEP_MINUTES), maxMinutes }
 }
 
 async function resolveQueueDelayMinutes(shop: EtaShop): Promise<number> {
@@ -123,10 +202,7 @@ async function getDeliveryEtaMinutes(
     )
   }
 
-  const travelMinutes =
-    distanceKm != null ? (distanceKm / AVERAGE_DELIVERY_SPEED_KMH) * 60 : 0
-
-  let weatherMultiplier = 1.1
+  let weatherMultiplier = DEFAULT_WEATHER_MULTIPLIER
   let weatherCondition = 'unknown'
   let queueDelayMinutes = 0
 
@@ -134,7 +210,7 @@ async function getDeliveryEtaMinutes(
     const [weather, queueMinutes] = await Promise.all([
       shop.latitude != null && shop.longitude != null
         ? getWeatherImpact(shop.latitude, shop.longitude)
-        : Promise.resolve({ conditionMultiplier: 1.1, condition: 'unknown' }),
+        : Promise.resolve({ conditionMultiplier: DEFAULT_WEATHER_MULTIPLIER, condition: 'unknown' }),
       resolveQueueDelayMinutes(shop),
     ])
 
@@ -143,8 +219,9 @@ async function getDeliveryEtaMinutes(
     queueDelayMinutes = queueMinutes
   }
 
-  const rawEtaMinutes =
-    basePrepMinutes + travelMinutes * weatherMultiplier + queueDelayMinutes
+  const travelMinutes =
+    distanceKm != null ? travelMinutesForDistance(distanceKm, weatherMultiplier) : 0
+  const rawEtaMinutes = basePrepMinutes + travelMinutes + queueDelayMinutes
 
   const etaMinutes = Math.round(
     Math.min(Math.max(rawEtaMinutes, MIN_ETA_MINUTES), MAX_ETA_MINUTES),
@@ -158,5 +235,5 @@ async function getDeliveryEtaMinutes(
   }
 }
 
-export { getDeliveryEtaMinutes }
-export type { DeliveryEtaInput, DeliveryEtaResult }
+export { buildEtaRange, getDeliveryEtaMinutes, percentile, travelMinutesForDistance }
+export type { DeliveryEtaInput, DeliveryEtaResult, DeliveryTimes, EtaRange }

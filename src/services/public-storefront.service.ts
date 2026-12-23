@@ -3,8 +3,9 @@ import { Prisma, type Shop } from '@prisma/client'
 import prisma from '../lib/prisma'
 import env from '../config/env'
 import { getCachedJson, shopDirectoryCacheKey } from '../lib/cache'
-import { getDeliveryEtaMinutes } from './delivery-eta.service'
-import { getShopRatingSummary } from './order-review.service'
+import { buildEtaRange, getDeliveryEtaMinutes, type DeliveryTimes, type EtaRange } from './delivery-eta.service'
+import { getShopDeliveryTimes } from './shop-delivery-times.service'
+import { getShopRatingSummaries, getShopRatingSummary } from './order-review.service'
 import {
   checkInventoryAvailability,
   getInventoryCatalogProduct,
@@ -26,6 +27,7 @@ import {
 import { resolveBasketDeliveryAllocation } from './delivery-pricing.service'
 import type { BasketAllocation } from './delivery-pricing.service'
 import { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus, isShopOpenNow } from '../utils/shop-availability'
+import { buildShopSearchWhere, filterShopsBySearch, parseShopSearch } from '../utils/shop-search'
 import type {
   CartValidationItemInput,
   PublicCartValidationInput,
@@ -65,14 +67,16 @@ const DEFAULT_SHOP_MATCH_RADIUS_KM = env.defaultServiceRadiusKm
 // calls to the NearCart-Inventory bridge per customer request.
 const SEARCH_FANOUT_SHOP_CAP = 15
 const SEARCH_PER_SHOP_RESULT_CAP = 8
+// Items read per shop for a query of several words, before keeping those that match every word.
+const SEARCH_MULTI_WORD_FETCH = 60
 const TRENDING_FANOUT_SHOP_CAP = 10
 const TRENDING_PER_SHOP_RESULT_CAP = 6
 
 // Exactly the columns the public shop summary/list response is built from — `Shop` has ~35
 // columns and the list renders ~15 of them, and this query is the one that grows with the size
 // of the whole marketplace. `mapPublicShopSummary`, `getShopTodayStatus`, `isShopOpenNow` and
-// `attachLiveEta` between them define this set; the geo columns are read server-side for the
-// distance filter and then dropped from the response (see `mapPublicShopSummary`).
+// `attachLiveEta` between them define this set; `serviceRadiusKm` and the inventory ids are read
+// server-side only and never reach the list response (see `mapPublicShopSummary`).
 const PUBLIC_SHOP_SUMMARY_SELECT = {
   id: true,
   name: true,
@@ -176,6 +180,10 @@ function mapPublicShopSummary(shop: PublicShopSummaryRow) {
     // On the list too (2026-09-25) so a card can say "Opens at 7:00 AM" instead of "Opening soon".
     openingTime: shop.openingTime,
     closingTime: shop.closingTime,
+    // Public since 2026-12-23, for the map. They were left out only because nothing needed them;
+    // a shop's position is as public as the address on its page.
+    latitude: shop.latitude,
+    longitude: shop.longitude,
   }
 }
 
@@ -195,13 +203,9 @@ function mapPublicShopDetail(shop: Shop) {
 }
 
 /**
- * Attaches the live, computed `liveEstimatedDeliveryMinutes` field to a
- * mapped public shop summary/detail object.
- *
- * `latitude`/`longitude` deliberately stay stripped from the public
- * response (see `mapPublicShopSummary`/`mapPublicShopDetail` above) — the
- * distance math happens here, server-side, against the shop's real
- * `Shop.latitude/longitude` columns before they're discarded.
+ * Attaches what depends on where the customer is: `liveEstimatedDeliveryMinutes`, `etaRange`
+ * (null when it can't be estimated honestly, see `buildEtaRange`), the distance-based fee and,
+ * when both places are known, `distanceKm`.
  *
  * Tradeoff (list vs. detail granularity): a shop-list render can be many
  * shops at once, and both the live weather lookup and the live
@@ -227,7 +231,8 @@ async function attachLiveEta<T extends Record<string, unknown>>(
   mapped: T,
   customerCoordinates: CustomerCoordinates | null | undefined,
   mode: 'fast' | 'full',
-): Promise<T & { liveEstimatedDeliveryMinutes: number }> {
+  deliveryTimes?: DeliveryTimes | null,
+): Promise<T & { liveEstimatedDeliveryMinutes: number; etaRange: EtaRange | null; distanceKm?: number }> {
   const eta = await getDeliveryEtaMinutes({
     shop,
     customerLatitude: customerCoordinates?.latitude ?? null,
@@ -239,45 +244,68 @@ async function attachLiveEta<T extends Record<string, unknown>>(
   // shop) while checkout charged the distance-based fee. When we know where the customer is, show
   // the same `computeDeliveryFee` checkout will charge for a single-shop order; the flat fee stays
   // only as the no-location fallback, exactly like checkout.
-  const distanceFee =
-    mapped.deliveryEnabled !== false &&
-    shop.latitude != null &&
-    shop.longitude != null &&
-    customerCoordinates?.latitude != null &&
-    customerCoordinates?.longitude != null
-      ? computeDeliveryFee(
-          haversineDistanceKm(shop.latitude, shop.longitude, customerCoordinates.latitude, customerCoordinates.longitude),
-        )
+  const delivers = mapped.deliveryEnabled !== false
+  const distanceKm =
+    shop.latitude != null && shop.longitude != null && customerCoordinates
+      ? haversineDistanceKm(shop.latitude, shop.longitude, customerCoordinates.latitude, customerCoordinates.longitude)
       : null
 
   return {
     ...mapped,
-    ...(distanceFee != null ? { deliveryFee: distanceFee } : {}),
+    ...(delivers && distanceKm != null ? { deliveryFee: computeDeliveryFee(distanceKm) } : {}),
     liveEstimatedDeliveryMinutes: eta.etaMinutes,
+    etaRange: delivers ? buildEtaRange({ etaMinutes: eta.etaMinutes, distanceKm, history: deliveryTimes }) : null,
+    ...(distanceKm != null ? { distanceKm: Number(distanceKm.toFixed(1)) } : {}),
   }
 }
 
-/**
- * Attaches the average-rating + review-count pair to a mapped public shop
- * DETAIL object (`OrderReview` aggregate grouped by `Shop.id`). Deliberately
- * only wired into the single-shop detail call sites below (`getPublicShop`,
- * `listPublicShopCatalog`, `getPublicCatalogProduct` — each resolves exactly
- * one shop), not `listPublicShops`'s N-shop summary list — an aggregate
- * query per shop in a list render is a cost worth avoiding the same way
- * `attachLiveEta`'s `'fast'` mode avoids per-shop external calls, and the
- * shop list card isn't where a rating needs to show today.
- */
-async function attachRatingSummary<T extends Record<string, unknown>>(
-  shop: Pick<Shop, 'id'>,
-  mapped: T,
-): Promise<T & { averageRating: number | null; reviewCount: number }> {
-  const rating = await getShopRatingSummary(shop.id)
+/** One shop as its own page shows it: contact details, rating, live weather and queue. */
+async function buildPublicShopDetail(
+  shop: Shop,
+  customerCoordinates: CustomerCoordinates | null | undefined,
+) {
+  const [rating, deliveryTimes] = await Promise.all([
+    getShopRatingSummary(shop.id),
+    getShopDeliveryTimes([shop]),
+  ])
 
   return {
-    ...mapped,
+    ...(await attachLiveEta(
+      shop,
+      mapPublicShopDetail(shop),
+      customerCoordinates,
+      'full',
+      deliveryTimes[shop.id],
+    )),
     averageRating: rating.averageRating,
     reviewCount: rating.reviewCount,
   }
+}
+
+/** Shop cards for a list, the map and search results: one ratings query and one delivery-time
+ *  query however many shops there are, and no external calls. */
+async function buildPublicShopCards(
+  shops: PublicShopSummaryRow[],
+  customerCoordinates: CustomerCoordinates | null | undefined,
+) {
+  const [ratings, deliveryTimes] = await Promise.all([
+    getShopRatingSummaries(shops.map((shop) => shop.id)),
+    getShopDeliveryTimes(shops),
+  ])
+
+  return Promise.all(
+    shops.map(async (shop) => ({
+      ...(await attachLiveEta(
+        shop,
+        mapPublicShopSummary(shop),
+        customerCoordinates,
+        'fast',
+        deliveryTimes[shop.id],
+      )),
+      averageRating: ratings.get(shop.id)?.averageRating ?? null,
+      reviewCount: ratings.get(shop.id)?.reviewCount ?? 0,
+    })),
+  )
 }
 
 function mapCatalogItemForPublicApi(item: InventoryCatalogItem) {
@@ -681,18 +709,20 @@ async function computePublicShops(
   filters: { search?: string | null; category?: string | null; city?: string | null } | undefined,
   pagination: { page: number; limit: number },
 ) {
+  const searchWords = filters?.search ? parseShopSearch(filters.search) : null
   const where: Prisma.ShopWhereInput = {
     ...PUBLIC_MAPPED_SHOP_WHERE,
-    ...(customerCoordinates ? await buildServiceRangePrefilter(customerCoordinates) : {}),
-    // Plain `contains`, deliberately no `mode: 'insensitive'` — this schema's datasource is
-    // sqlite (see prisma/schema.prisma), which throws a PrismaClientValidationError on that
-    // filter (postgres/mysql-only). SQLite's LIKE is already ASCII-case-insensitive, which
-    // covers the realistic case of English shop names without it.
-    ...(filters?.search ? { name: { contains: filters.search } } : {}),
+    // AND-ed, not spread: both conditions are built from `OR`, and a second spread would silently
+    // replace the first. Near a location the search runs in JS below instead, over the few shops
+    // in range, where a small typing slip can be forgiven.
+    AND: [
+      customerCoordinates ? await buildServiceRangePrefilter(customerCoordinates) : {},
+      searchWords && !customerCoordinates ? buildShopSearchWhere(searchWords) : {},
+    ],
     ...(filters?.category ? { category: filters.category } : {}),
     // `contains`, not exact equality — `Shop.city` is free text (see public.validation.ts's
     // `city` param docs), and SQLite's LIKE (which `contains` compiles to) is ASCII
-    // case-insensitive, same reasoning as the `name`/search filter above. Exact equality here
+    // case-insensitive, same as the search filter. Exact equality here
     // previously meant a customer typing "mumbai" against a DB value of "Mumbai" silently got
     // zero shops back instead of a case-normalized match.
     ...(filters?.city ? { city: { contains: filters.city } } : {}),
@@ -718,55 +748,23 @@ async function computePublicShops(
   // is only "near" if it's within its own `serviceRadiusKm` (shop-owner-configured), falling
   // back to `DEFAULT_SHOP_MATCH_RADIUS_KM` when unset. A shop with no coordinates of its own
   // can't have its distance computed at all, so it's excluded from the geo-filtered result
-  // rather than guessed at — same fail-closed posture as `attachLiveEta`'s distance term,
-  // which just skips the travel-time component instead of erroring. When no customer
-  // coordinates are supplied, behavior is unchanged from before: no filter, no sort, no
+  // rather than guessed at. When no customer coordinates are supplied: no filter, no sort, no
   // `distanceKm` field.
-  let scopedShops: Array<{ shop: PublicShopSummaryRow; distanceKm: number | null }>
-  let matchedTotal: number
+  let scopedShops = shops
+  let matchedTotal = unscopedTotal
 
   if (customerCoordinates) {
-    const ranked = shops
-      .filter((shop) => shop.latitude != null && shop.longitude != null)
-      .map((shop) => ({
-        shop,
-        distanceKm: haversineDistanceKm(
-          customerCoordinates.latitude,
-          customerCoordinates.longitude,
-          shop.latitude as number,
-          shop.longitude as number,
-        ),
-      }))
-      .filter(
-        ({ shop, distanceKm }) =>
-          distanceKm <= effectiveServiceRadiusKm(shop),
-      )
-      .sort((a, b) => a.distanceKm - b.distanceKm)
+    const inRange = filterShopsInServiceRange(shops, customerCoordinates)
+    const matching = searchWords ? filterShopsBySearch(inRange, searchWords) : inRange
 
-    matchedTotal = ranked.length
-    scopedShops = ranked.slice(
+    matchedTotal = matching.length
+    scopedShops = matching.slice(
       (pagination.page - 1) * pagination.limit,
       pagination.page * pagination.limit,
     )
-  } else {
-    scopedShops = shops.map((shop) => ({ shop, distanceKm: null }))
-    matchedTotal = unscopedTotal
   }
 
-  const items = await Promise.all(
-    scopedShops.map(async ({ shop, distanceKm }) => {
-      const mapped = await attachLiveEta(
-        shop,
-        mapPublicShopSummary(shop),
-        customerCoordinates,
-        'fast',
-      )
-
-      return distanceKm != null
-        ? { ...mapped, distanceKm: Number(distanceKm.toFixed(1)) }
-        : mapped
-    }),
-  )
+  const items = await buildPublicShopCards(scopedShops, customerCoordinates)
 
   return {
     items,
@@ -786,7 +784,8 @@ async function computePublicShops(
  * Cached for `SHOP_LIST_CACHE_TTL_SECONDS`. Coordinates are rounded into the cache key so
  * customers in the same ~110m block share an entry (the same trick the trending cache uses);
  * distances are still computed from the caller's exact coordinates on a miss. Nothing
- * stock- or price-sensitive is cached here — the shop directory is `Shop` rows only.
+ * stock- or price-sensitive is cached here: `Shop` rows, ratings (a new review drops the entry)
+ * and past delivery times.
  */
 async function listPublicShops(
   customerCoordinates?: CustomerCoordinates | null,
@@ -1051,10 +1050,23 @@ function interleaveShopResults(
   return merged
 }
 
-function mapCatalogItemForSearchResult(shop: PublicShopSummaryRow, item: InventoryCatalogItem) {
+/**
+ * Inventory's catalog search looks for the typed text as one piece, so "Amul milk" missed
+ * "Amul Taaza Toned Milk". For several words, ask it for the longest one (the fewest false hits)
+ * and keep the items whose name, brand or category contain every word.
+ */
+function planProductSearch(query: string) {
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  if (words.length < 2) return { search: query, limit: SEARCH_PER_SHOP_RESULT_CAP, keep: null }
+
   return {
-    ...mapCatalogItemForPublicApi(item),
-    shop: mapPublicShopSummary(shop),
+    search: words.reduce((longest, word) => (word.length >= longest.length ? word : longest)),
+    limit: SEARCH_MULTI_WORD_FETCH,
+    keep: (item: InventoryCatalogItem) => {
+      const translatedNames = Object.values(item.translations ?? {}).map((entry) => entry.name)
+      const text = [item.name, item.brand?.name, item.category?.name, ...translatedNames].join(' ').toLowerCase()
+      return words.every((word) => text.includes(word))
+    },
   }
 }
 
@@ -1081,6 +1093,8 @@ function searchRelevance(item: InventoryCatalogItem, query: string): number {
 
   if (categoryWords.join(' ') === q) return 100
   if (hasPhrase(categoryWords)) return 60
+  // "amul milk": the thing itself is the last word, so milk from Amul before Amul milk chocolate.
+  if (qWords.length > 1 && categoryWords.join(' ') === qWords[qWords.length - 1]) return 55
   if (nameWords.slice(-qWords.length).join(' ') === q) return 50
   if (hasPhrase(nameWords)) return 40
   if (nameWords.some((word) => word.startsWith(qWords[0]))) return 20
@@ -1108,16 +1122,25 @@ async function searchPublicCatalog(
     SEARCH_FANOUT_SHOP_CAP,
     options?.customerCoordinates,
   )
-  const groups = await fanOutCatalogAcrossShops(candidateShops, (shop) => ({
+  const plan = planProductSearch(query)
+  const answered = await fanOutCatalogAcrossShops(candidateShops, (shop) => ({
     organizationId: shop.inventoryOrganizationId!,
     branchId: shop.inventoryBranchId!,
-    search: query,
+    search: plan.search,
     inStockOnly: true,
     sort: 'featured',
     page: 1,
-    limit: SEARCH_PER_SHOP_RESULT_CAP,
+    limit: plan.limit,
     language: options?.language,
   }))
+  const groups = plan.keep
+    ? answered.map((group) => {
+        const matching = group.items.filter(plan.keep)
+        // Best matches first, so the per-shop cap below never cuts the right one.
+        const ranked = matching.sort((a, b) => searchRelevance(b, query) - searchRelevance(a, query))
+        return { ...group, items: ranked.slice(0, SEARCH_PER_SHOP_RESULT_CAP), totalItems: matching.length }
+      })
+    : answered
   // Interleave EVERYTHING the shops returned (keeps shop variety among equals), then rank by
   // relevance — a stable sort, so ties keep the interleaved order — and only then cut to `limit`.
   const merged = interleaveShopResults(groups, Number.MAX_SAFE_INTEGER)
@@ -1132,9 +1155,19 @@ async function searchPublicCatalog(
   for (const group of groups) {
     perShopTotals[group.shop.id] = group.totalItems
   }
+  // The same shop card as the shop list (place, distance, fee, time, rating), so the map can show
+  // who sells it and at what price without a second request.
+  const cards = await buildPublicShopCards(
+    groups.filter((group) => group.items.length > 0).map((group) => group.shop),
+    options?.customerCoordinates,
+  )
+  const cardByShopId = new Map(cards.map((card) => [card.id, card]))
 
   return {
-    items: merged.map(({ shop, item }) => mapCatalogItemForSearchResult(shop, item)),
+    items: merged.map(({ shop, item }) => ({
+      ...mapCatalogItemForPublicApi(item),
+      shop: cardByShopId.get(shop.id)!,
+    })),
     meta: {
       query,
       limit,
@@ -1176,7 +1209,10 @@ async function computeTrendingProducts(options?: {
   const merged = interleaveShopResults(groups, limit)
 
   return {
-    items: merged.map(({ shop, item }) => mapCatalogItemForSearchResult(shop, item)),
+    items: merged.map(({ shop, item }) => ({
+      ...mapCatalogItemForPublicApi(item),
+      shop: mapPublicShopSummary(shop),
+    })),
     meta: {
       shopsTotal: totalEligible,
       shopsQueried: candidateShops.length,
@@ -1249,10 +1285,7 @@ async function getPublicShop(
   customerCoordinates?: CustomerCoordinates | null,
 ) {
   const shop = await getMappedPublicShop(shopIdOrSlug)
-  const item = await attachRatingSummary(
-    shop,
-    await attachLiveEta(shop, mapPublicShopDetail(shop), customerCoordinates, 'full'),
-  )
+  const item = await buildPublicShopDetail(shop, customerCoordinates)
 
   return { item }
 }
@@ -1275,10 +1308,7 @@ async function listPublicShopCatalog(
     sort: query.sort,
     language: query.lang,
   })
-  const item = await attachRatingSummary(
-    shop,
-    await attachLiveEta(shop, mapPublicShopDetail(shop), customerCoordinates, 'full'),
-  )
+  const item = await buildPublicShopDetail(shop, customerCoordinates)
 
   return {
     item,
@@ -1302,10 +1332,7 @@ async function getPublicCatalogProduct(
     productId,
     language,
   })
-  const shopDetail = await attachRatingSummary(
-    shop,
-    await attachLiveEta(shop, mapPublicShopDetail(shop), customerCoordinates, 'full'),
-  )
+  const shopDetail = await buildPublicShopDetail(shop, customerCoordinates)
 
   return {
     shop: shopDetail,

@@ -2,6 +2,7 @@ import prisma from '../lib/prisma'
 import { buildMeta } from '../utils/response'
 import { createHttpError } from '../utils/httpError'
 import { getShopRatingSummaries } from './order-review.service'
+import { getShopDeliveryTimes } from './shop-delivery-times.service'
 import { attachLiveEta, mapPublicShopSummary } from './public-storefront.service'
 
 /**
@@ -26,7 +27,10 @@ async function listFavoriteShops(userId: string) {
   // One grouped aggregate for every favourited shop, not one per shop — this used to fire a
   // separate `OrderReview` aggregate query per row, so a customer with 40 favourites paid 40
   // sequential database round trips just to render star ratings.
-  const ratings = await getShopRatingSummaries(favorites.map((favorite) => favorite.shop.id))
+  const [ratings, deliveryTimes] = await Promise.all([
+    getShopRatingSummaries(favorites.map((favorite) => favorite.shop.id)),
+    getShopDeliveryTimes(favorites.map((favorite) => favorite.shop)),
+  ])
 
   const items = await Promise.all(
     favorites.map(async (favorite) => {
@@ -36,6 +40,7 @@ async function listFavoriteShops(userId: string) {
         mapPublicShopSummary(favorite.shop),
         null,
         'fast',
+        deliveryTimes[favorite.shop.id],
       )
 
       return {
