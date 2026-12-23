@@ -1114,7 +1114,7 @@ async function reconcileFailedInventorySyncs(): Promise<{
             status: recoveredStatus,
             ...(recoveredStatus === 'DELIVERED' && {
               deliveredAt: snapshot?.deliveredAt ? new Date(snapshot.deliveredAt) : order.deliveredAt,
-              deliveryProofPhotoUrl: snapshot?.deliveryProofPhotoUrl ?? order.deliveryProofPhotoUrl,
+              ...deliveryPhotoData(snapshot),
               paymentStatus: order.paymentMethod === 'COD' || order.paymentMethod === 'PAY_ON_PICKUP' ? 'PAID' : order.paymentStatus,
             }),
             inventorySalesOrderId: typeof upstream?.salesOrderId === 'string' ? upstream.salesOrderId : order.inventorySalesOrderId,
@@ -1349,6 +1349,17 @@ async function findRejectionReason(order: Pick<Order, 'id' | 'status'>): Promise
   return typeof reason === 'string' && reason.trim() ? reason : null
 }
 
+/** The photo columns to write: only what the shop's side sent, so a stored photo is never blanked. */
+function deliveryPhotoData(
+  source: { deliveryProofPhotoUrl?: string | null; deliveryProofPhotoUrls?: string[] | null } | null,
+) {
+  const firstPhoto = source?.deliveryProofPhotoUrls?.[0] ?? source?.deliveryProofPhotoUrl
+  return {
+    ...(firstPhoto && { deliveryProofPhotoUrl: firstPhoto }),
+    ...(source?.deliveryProofPhotoUrls?.length && { deliveryProofPhotoUrls: source.deliveryProofPhotoUrls }),
+  }
+}
+
 async function refreshOrderStatusFromInventory(
   order: OrderWithRelations,
 ): Promise<{
@@ -1455,9 +1466,7 @@ async function applyInventoryStatusSnapshot(
     // being added there separately). Only ever set when a value is actually present, so an
     // older/not-yet-updated bridge response never overwrites an already-stored photo with
     // nothing.
-    if (bridgeStatus.deliveryProofPhotoUrl) {
-      updateData.deliveryProofPhotoUrl = bridgeStatus.deliveryProofPhotoUrl
-    }
+    Object.assign(updateData, deliveryPhotoData(bridgeStatus))
 
     // Cash/pay-on-pickup orders are settled the moment the driver hands over the goods —
     // there's no separate "mark paid" step anywhere in this codebase (confirmed by grep:
@@ -1496,11 +1505,16 @@ async function applyInventoryStatusSnapshot(
         updateData.driverPhone = bridgeStatus.assignedDriver.phone
         updateData.driverVehicleType = bridgeStatus.assignedDriver.vehicleType
 
-        if (!order.driverAssignedAt) {
-          updateData.driverAssignedAt = bridgeStatus.driverAssignedAt
-            ? new Date(bridgeStatus.driverAssignedAt)
-            : new Date()
+      }
+
+      // A new assignment can arrive without an intervening unassigned read, even for the same driver.
+      if (bridgeStatus.driverAssignedAt) {
+        const assignedAt = new Date(bridgeStatus.driverAssignedAt)
+        if (Number.isFinite(assignedAt.getTime()) && assignedAt.getTime() !== order.driverAssignedAt?.getTime()) {
+          updateData.driverAssignedAt = assignedAt
         }
+      } else if (driverInfoChanged) {
+        updateData.driverAssignedAt = new Date()
       }
     } else if (order.driverName || order.driverPhone || order.driverVehicleType || order.driverAssignedAt) {
       // The bridge explicitly reports no driver currently assigned (e.g. a decline with no
@@ -1686,7 +1700,23 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems } = await reconcileOrderWithInventory(order)
+  const { order: refreshedOrder, partialFulfilment: liveProposal, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems } = await reconcileOrderWithInventory(order)
+  let partialFulfilment = liveProposal
+  if (!partialFulfilment && order.status === 'CANCELLED' && order.inventorySalesOrderId) {
+    // Terminal orders skip status reconciliation, but a closed proposal explains the cancellation.
+    try {
+      const snapshot = await getInventorySalesOrderStatus(order.id)
+      const proposal = snapshot.partialFulfilment
+      if (snapshot.status === 'CANCELLED' && (proposal?.state === 'EXPIRED' || proposal?.state === 'DECLINED')) {
+        partialFulfilment = proposal
+      }
+    } catch (error) {
+      console.warn(
+        `[NearKart] Could not read the cancellation details for order ${order.orderNumber}:`,
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
 
   // Waited too long for packing or for a driver: the customer may cancel for free. The shop's side
   // decides (and re-checks on the cancel itself); this only drives the button.
@@ -1963,6 +1993,8 @@ interface InventoryOrderEventInput {
   // NearCart-Inventory repo sends it. Optional — see `orderEventSchema` in
   // `internal.controller.ts`.
   deliveryProofPhotoUrl?: string | null
+  deliveryProofPhotoUrls?: string[] | null
+  deliveredAt?: string
   /** DRIVER_ACCEPTED: when the driver accepted (ISO). */
   driverAcceptedAt?: string | null
   /** REJECTED: the shop's reason. DELIVERY_FAILED: the driver's. Shown on the customer's order. */
@@ -2093,6 +2125,22 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   // AUTO_CANCELLED/DELIVERED call already landed. Once terminal, nothing coming through this
   // webhook should move the order (or notify the customer about it) again.
   if (TERMINAL_ORDER_STATUSES.has(order.status)) {
+    // A status poll can finish the order before the webhook carrying its proof arrives.
+    // Fill missing evidence without replaying payment, rewards, or notifications.
+    if (order.status === 'DELIVERED' && input.status === 'DELIVERED' && input.eventType === 'DELIVERED') {
+      const proof = deliveryPhotoData(input)
+      if (proof.deliveryProofPhotoUrl) {
+        await prisma.order.updateMany({
+          where: {
+            id: order.id,
+            status: 'DELIVERED',
+            deliveryProofPhotoUrl: null,
+            deliveryProofPhotoUrls: { equals: Prisma.DbNull },
+          },
+          data: proof,
+        })
+      }
+    }
     return
   }
 
@@ -2113,16 +2161,14 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     }
 
     if (mappedStatus === 'DELIVERED' && !order.deliveredAt) {
-      updateData.deliveredAt = new Date()
+      updateData.deliveredAt = input.deliveredAt ? new Date(input.deliveredAt) : new Date()
     }
 
     // Delivery-proof photo, when the DELIVERED event carries one. Optional field — see
     // `InventoryOrderEventInput` — so an event without it (older sibling-repo deploy, or a
     // driver who didn't capture a photo) simply leaves this untouched rather than nulling out
     // anything already stored.
-    if (mappedStatus === 'DELIVERED' && input.deliveryProofPhotoUrl) {
-      updateData.deliveryProofPhotoUrl = input.deliveryProofPhotoUrl
-    }
+    if (mappedStatus === 'DELIVERED') Object.assign(updateData, deliveryPhotoData(input))
 
     // See the matching comment in refreshOrderStatusFromInventory — COD/PAY_ON_PICKUP orders are
     // settled at handover and nothing else in this codebase ever writes PaymentStatus.PAID.

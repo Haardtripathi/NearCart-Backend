@@ -1,6 +1,8 @@
 import { ensureCloudinaryConfigured } from '../../config/cloudinary'
 import env from '../../config/env'
+import prisma from '../../lib/prisma'
 import { createHttpError } from '../../utils/httpError'
+import { normalizeEvidenceImage } from '../../utils/evidenceImage'
 
 interface UploadShopLogoOptions {
   fileBuffer: Buffer
@@ -69,34 +71,51 @@ async function uploadShopLogo({
 }
 
 /** A photo of an item a customer wants. Kept under the customer's own folder (checked at checkout). */
-async function uploadOrderPhoto({ fileBuffer, userId }: { fileBuffer: Buffer; userId: string }) {
+async function uploadOrderPhoto({ fileBuffer, userId, issueOrderId }: { fileBuffer: Buffer; userId: string; issueOrderId?: string }) {
+  const normalized = await normalizeEvidenceImage(fileBuffer)
   const cloudinary = ensureCloudinaryConfigured()
-  const folder = [env.cloudinaryUploadFolder, 'order-photos', sanitizePathSegment(userId)].join('/')
+  const folder = issueOrderId
+    ? [env.cloudinaryUploadFolder, 'issue-photos', sanitizePathSegment(userId), sanitizePathSegment(issueOrderId)].join('/')
+    : [env.cloudinaryUploadFolder, 'order-photos', sanitizePathSegment(userId)].join('/')
 
-  return new Promise<{ url: string }>((resolve, reject) => {
+  const uploaded = await new Promise<{ url: string; publicId: string }>((resolve, reject) => {
     const stream = cloudinary.uploader.upload_stream(
       {
         folder,
         resource_type: 'image',
-        // Checked by Cloudinary against the file's content, whatever type the client claimed.
-        allowed_formats: ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif'],
+        allowed_formats: ['jpg', 'jpeg'],
+        ...(issueOrderId ? { type: 'authenticated', format: 'jpg' } : {}),
         unique_filename: true,
         overwrite: false,
-        // Phone photos can be huge; the shop only needs to recognise the item.
-        transformation: [{ width: 1600, height: 1600, crop: 'limit', quality: 'auto' }],
       },
       (error, result) => {
-        if (error || !result?.secure_url) {
+        if (error || !result?.secure_url || !result.public_id) {
           reject(createHttpError(400, 'Photo upload failed', error))
           return
         }
-        resolve({ url: result.secure_url })
+        resolve({ url: result.secure_url, publicId: result.public_id })
       },
     )
 
     stream.on('error', (error) => reject(createHttpError(400, 'Photo upload failed', error)))
-    stream.end(fileBuffer)
+    stream.end(normalized)
   })
+  if (issueOrderId) {
+    const reference = `https://res.cloudinary.com/${env.cloudinaryCloudName}/image/authenticated/${uploaded.publicId}.jpg`
+    try {
+      await prisma.issuePhotoUpload.create({ data: { orderId: issueOrderId, userId, url: reference, storageKey: uploaded.publicId, storageType: 'authenticated' } })
+    } catch (error) {
+      await cloudinary.uploader.destroy(uploaded.publicId, { resource_type: 'image', type: 'authenticated', invalidate: true }).catch(() => undefined)
+      throw error
+    }
+    return {
+      url: reference,
+      previewUrl: cloudinary.utils.private_download_url(uploaded.publicId, 'jpg', {
+        resource_type: 'image', type: 'authenticated', expires_at: Math.floor(Date.now() / 1000) + 900,
+      }),
+    }
+  }
+  return { url: uploaded.url }
 }
 
 export { uploadOrderPhoto, uploadShopLogo }

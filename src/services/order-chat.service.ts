@@ -42,20 +42,24 @@ async function markOrderChatRead(orderId: string, userId: string, room: string, 
   return callForOrder<{ readSeq: number }>(order, `chats/${encodeURIComponent(room)}/read`, { method: 'POST', body })
 }
 
-/** NearCart-Inventory reports a message from the shop or the driver. Says who, never what: it
- *  shows on a locked phone. */
+export async function reportOrderChatMessage(orderId: string, userId: string, room: string, messageId: string, body: { reason: string }) {
+  const order = await loadCustomerOrderTarget(orderId, userId)
+  return { item: await callForOrder<{ id: string }>(order, `chats/${encodeURIComponent(room)}/messages/${encodeURIComponent(messageId)}/report`, { method: 'POST', body }) }
+}
+
+/** Keep the notification preview generic for devices that show it on the lock screen. */
 async function notifyCustomerOfChatMessage(
   externalOrderId: string,
   chat: { room: string; senderName: string | null } | null | undefined,
 ) {
   const order = await prisma.order.findUnique({
     where: { id: externalOrderId },
-    select: { id: true, orderNumber: true, shopName: true, customerUserId: true },
+    select: { id: true, customerUserId: true },
   })
   if (!order?.customerUserId || !chat) return
   await sendPushToCustomer(order.customerUserId, {
-    title: `New message from ${chat.senderName ?? order.shopName}`,
-    body: `Order ${order.orderNumber}. Tap to read and answer.`,
+    title: 'New order message',
+    body: 'Open NearCart to read and reply.',
     data: { orderId: order.id, eventType: 'CHAT_MESSAGE', chatRoom: chat.room },
     channelId: 'order_alert',
   })

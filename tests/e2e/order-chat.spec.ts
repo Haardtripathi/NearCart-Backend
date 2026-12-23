@@ -82,7 +82,11 @@ describe('order chat, customer side', () => {
       expect((await request(app).post('/api/internal/order-events').set('x-internal-service-token', env.inventoryInternalToken).send(event)).status).toBe(200)
     }
     expect(push).toHaveBeenCalledTimes(1)
-    expect(push.mock.calls[0]![1]).toMatchObject({ title: 'New message from Mahesh', data: { orderId: id, chatRoom: 'CUSTOMER_DRIVER' } })
+    expect(push.mock.calls[0]![1]).toMatchObject({
+      title: 'New order message',
+      body: 'Open NearCart to read and reply.',
+      data: { orderId: id, chatRoom: 'CUSTOMER_DRIVER' },
+    })
     expect((await prisma.order.findUniqueOrThrow({ where: { id } })).status).toBe('DELIVERED')
   })
 })

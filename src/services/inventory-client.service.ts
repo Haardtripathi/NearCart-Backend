@@ -503,6 +503,7 @@ interface InventorySalesOrderStatusResponse {
   // send this field on every deployment yet (it's being added there separately) — code reading
   // this response must treat a missing/undefined value the same as "no photo", not an error.
   deliveryProofPhotoUrl?: string | null
+  deliveryProofPhotoUrls?: string[] | null
   // Assigned-driver identity/contact, mirroring the DRIVER_ASSIGNED/DRIVER_UNASSIGNED webhook
   // payload — added as a poll-path fallback for driver info, since that webhook is
   // fire-and-forget with no retry on the Inventory side (a dropped webhook used to mean the

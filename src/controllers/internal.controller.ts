@@ -38,6 +38,8 @@ const orderEventSchema = z.object({
   // Optional/nullable so payloads from before that sibling repo ships its side of this — or a
   // DELIVERED event where the driver simply didn't capture a photo — still validate cleanly.
   deliveryProofPhotoUrl: z.string().trim().min(1).nullable().optional(),
+  deliveryProofPhotoUrls: z.array(z.string().trim().min(1)).max(10).nullable().optional(),
+  deliveredAt: z.string().datetime({ offset: true }).optional(),
   // DRIVER_ACCEPTED: when the driver accepted (ISO). REJECTED: the reason the shop gave.
   driverAcceptedAt: z.string().trim().min(1).nullable().optional(),
   rejectionReason: z.string().trim().max(1000).nullable().optional(),

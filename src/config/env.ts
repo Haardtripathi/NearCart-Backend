@@ -97,6 +97,9 @@ const env = {
   // path, which is what actually makes a long-lived session usable on mobile (web already had a
   // working rotating-refresh-cookie flow at 30 days; the low number was never the constraint).
   refreshTokenTtlDays: parseInteger(process.env.AUTH_REFRESH_TTL_DAYS, 90),
+  driverPhotoRetentionDays: Math.max(1, parseInteger(process.env.DRIVER_PHOTO_RETENTION_DAYS, 90)),
+  issuePhotoRetentionDays: Math.max(1, parseInteger(process.env.ISSUE_PHOTO_RETENTION_DAYS, 90)),
+  helpDraftRetentionDays: Math.max(1, parseInteger(process.env.HELP_DRAFT_RETENTION_DAYS, 30)),
   authRefreshCookieName:
     process.env.AUTH_REFRESH_COOKIE_NAME || 'nearkart_refresh',
   adminBootstrapEmail: process.env.ADMIN_BOOTSTRAP_EMAIL || '',

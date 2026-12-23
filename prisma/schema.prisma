@@ -240,6 +240,46 @@ model DeviceToken {
   @@index([expoPushToken])
 }
 
+model OrderHelpDraft {
+  id              String   @id @default(cuid())
+  orderId         String
+  userId          String
+  kind            String
+  activeKind      String?
+  treeVersion     Int      @default(1)
+  revision        Int      @default(0)
+  orderStatus     String
+  promptId        String
+  answers         Json
+  submissionStartedAt DateTime?
+  submissionToSupport Boolean @default(false)
+  submittedCaseId String?
+  photos          IssuePhotoUpload[]
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@unique([orderId, userId, activeKind])
+}
+
+model IssuePhotoUpload {
+  id               String    @id @default(cuid())
+  orderId          String
+  userId           String
+  url              String    @unique
+  storageKey       String
+  storageType      String    @default("upload")
+  draftId          String?
+  draft            OrderHelpDraft? @relation(fields: [draftId], references: [id], onDelete: SetNull)
+  createdAt        DateTime  @default(now())
+  claimedRequestId String?
+  linkedAt          DateTime?
+  receiptCheckedAt  DateTime?
+  cleanupStartedAt  DateTime?
+  deletedAt         DateTime?
+
+  @@index([claimedRequestId, deletedAt, createdAt])
+}
+
 model Order {
   id                   String        @id @default(cuid())
   orderNumber          String        @unique
@@ -299,6 +339,8 @@ model Order {
   // that doesn't carry a photo (e.g. the sibling repo hasn't shipped its side yet, or a driver
   // skipped the photo step), simply leave this null rather than erroring.
   deliveryProofPhotoUrl String?
+  // All delivery photos (string[]); the one above is the first. Null on older orders.
+  deliveryProofPhotoUrls Json?
   // Round-2 loyalty/rewards feature. Null until this order reaches DELIVERED and
   // `awardLoyaltyPointsForOrder` runs (see loyalty.service.ts) — null is deliberately distinct
   // from 0 (an order that *was* processed but earned zero points, e.g. a very small basket)

@@ -213,3 +213,125 @@ describe('POST /internal/order-events — driver unassignment', () => {
     expect(stored.driverAssignedAt).toBeNull()
   })
 })
+
+describe('delivery photo compatibility from Inventory order events', () => {
+  it('fills missing proof after the order has already been marked delivered', async () => {
+    const order = await placeOrder()
+    const photos = [
+      'https://res.cloudinary.com/nearcart-test/image/upload/first.jpg',
+      'https://res.cloudinary.com/nearcart-test/image/upload/second.jpg',
+    ]
+    const deliveredAt = new Date()
+    const before = await prisma.order.update({
+      where: { id: order.id },
+      data: { status: 'DELIVERED', deliveredAt, paymentStatus: 'PAID' },
+    })
+    const send = (deliveryProofPhotoUrls: string[]) => request(app)
+      .post('/api/internal/order-events')
+      .set('x-internal-service-token', env.inventoryInternalToken)
+      .send({ externalOrderId: order.id, status: 'DELIVERED', eventType: 'DELIVERED', deliveryProofPhotoUrls })
+
+    expect((await send(photos)).status).toBe(200)
+    expect((await send(['https://res.cloudinary.com/nearcart-test/image/upload/other.jpg'])).status).toBe(200)
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
+    expect(stored).toMatchObject({
+      deliveredAt,
+      paymentStatus: before.paymentStatus,
+      loyaltyPointsEarned: before.loyaltyPointsEarned,
+      deliveryProofPhotoUrl: photos[0],
+      deliveryProofPhotoUrls: photos,
+    })
+    const detail = await request(app).get(`/api/orders/${order.id}`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+    expect(detail.status).toBe(200)
+    expect(detail.body.item.deliveryProofPhotoUrls).toEqual(photos)
+  })
+
+  it('hides expired proof when the delivery event arrives after the retention period', async () => {
+    const order = await placeOrder()
+    const deliveredAt = new Date(Date.now() - (env.driverPhotoRetentionDays + 1) * 86_400_000).toISOString()
+    const photos = ['https://res.cloudinary.com/nearcart-test/image/upload/expired-delivery.jpg']
+    const event = await request(app)
+      .post('/api/internal/order-events')
+      .set('x-internal-service-token', env.inventoryInternalToken)
+      .send({
+        externalOrderId: order.id,
+        status: 'DELIVERED',
+        eventType: 'DELIVERED',
+        deliveredAt,
+        deliveryProofPhotoUrl: photos[0],
+        deliveryProofPhotoUrls: photos,
+      })
+
+    expect(event.status).toBe(200)
+    const detail = await request(app)
+      .get(`/api/orders/${order.id}`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+    expect(detail.status).toBe(200)
+    expect(detail.body.item).toMatchObject({
+      deliveredAt,
+      deliveryProofPhotoUrl: null,
+      deliveryProofPhotoUrls: [],
+    })
+  })
+
+  it('stores and returns every delivery photo from a new DELIVERED event', async () => {
+    const order = await placeOrder()
+    const photos = [
+      'https://res.cloudinary.com/nearcart-test/image/upload/delivery-one.jpg',
+      'https://res.cloudinary.com/nearcart-test/image/upload/delivery-two.jpg',
+    ]
+
+    const event = await request(app)
+      .post('/api/internal/order-events')
+      .set('x-internal-service-token', env.inventoryInternalToken)
+      .send({
+        externalOrderId: order.id,
+        status: 'DELIVERED',
+        eventType: 'DELIVERED',
+        deliveryProofPhotoUrl: photos[0],
+        deliveryProofPhotoUrls: photos,
+      })
+
+    expect(event.status).toBe(200)
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
+    expect(stored.deliveryProofPhotoUrl).toBe(photos[0])
+    expect(stored.deliveryProofPhotoUrls).toEqual(photos)
+
+    const detail = await request(app)
+      .get(`/api/orders/${order.id}`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+
+    expect(detail.status).toBe(200)
+    expect(detail.body.item.deliveryProofPhotoUrl).toBe(photos[0])
+    expect(detail.body.item.deliveryProofPhotoUrls).toEqual(photos)
+  })
+
+  it('turns a legacy single-photo event into a one-photo customer response', async () => {
+    const order = await placeOrder()
+    const photo = 'https://res.cloudinary.com/nearcart-test/image/upload/legacy-delivery.jpg'
+
+    const event = await request(app)
+      .post('/api/internal/order-events')
+      .set('x-internal-service-token', env.inventoryInternalToken)
+      .send({
+        externalOrderId: order.id,
+        status: 'DELIVERED',
+        eventType: 'DELIVERED',
+        deliveryProofPhotoUrl: photo,
+      })
+
+    expect(event.status).toBe(200)
+    const stored = await prisma.order.findUniqueOrThrow({ where: { id: order.id } })
+    expect(stored.deliveryProofPhotoUrl).toBe(photo)
+    expect(stored.deliveryProofPhotoUrls).toBeNull()
+
+    const detail = await request(app)
+      .get(`/api/orders/${order.id}`)
+      .set('Authorization', `Bearer ${order.accessToken}`)
+
+    expect(detail.status).toBe(200)
+    expect(detail.body.item.deliveryProofPhotoUrl).toBe(photo)
+    expect(detail.body.item.deliveryProofPhotoUrls).toEqual([photo])
+  })
+})

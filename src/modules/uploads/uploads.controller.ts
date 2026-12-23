@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express'
 
 import { assertShopOwnership } from '../../services/shop-owner.service'
+import { loadCustomerOrderTarget } from '../../services/inventory-order-proxy.service'
 import { createHttpError } from '../../utils/httpError'
 import { buildMeta } from '../../utils/response'
 import { uploadOrderPhoto, uploadShopLogo } from './uploads.service'
@@ -48,7 +49,10 @@ async function uploadOrderPhotoHandler(
       throw createHttpError(400, 'Please choose a photo (JPG, PNG, WebP or HEIC).')
     }
 
-    const result = await uploadOrderPhoto({ fileBuffer: request.file.buffer, userId: request.auth!.userId })
+    const userId = request.auth!.userId
+    const orderId = typeof request.params.orderId === 'string' ? request.params.orderId : undefined
+    const order = orderId ? await loadCustomerOrderTarget(orderId, userId) : null
+    const result = await uploadOrderPhoto({ fileBuffer: request.file.buffer, userId, issueOrderId: order?.id })
 
     response.status(201).json({ item: result, meta: buildMeta() })
   } catch (error) {

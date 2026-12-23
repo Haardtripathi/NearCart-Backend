@@ -16,6 +16,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:push": "prisma db push",
+    "db:add-delivery-photo-urls": "node scripts/apply-delivery-photo-urls.cjs",
     "postinstall": "prisma generate"
   },
   "dependencies": {
@@ -39,6 +40,7 @@
     "nodemailer": "^7.0.13",
     "prisma": "^7.6.0",
     "rate-limit-redis": "^4.3.1",
+    "sharp": "0.34.5",
     "zod": "^4.3.6"
   },
   "devDependencies": {

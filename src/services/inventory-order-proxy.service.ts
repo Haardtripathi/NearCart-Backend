@@ -14,6 +14,7 @@ async function loadCustomerOrderTarget(orderId: string, userId: string) {
       id: true,
       customerUserId: true,
       shopName: true,
+      status: true,
       inventorySalesOrderId: true,
       inventoryTargetOrganizationId: true,
       shop: { select: { inventoryOrganizationId: true } },

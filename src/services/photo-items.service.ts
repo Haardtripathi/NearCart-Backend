@@ -34,19 +34,23 @@ function assertOwnPhotoUrls(customerUserId: string, items: PhotoItemInput[]): vo
   assertOwnPhotos(customerUserId, items.flatMap((item) => item.photos))
 }
 
-function assertOwnPhotos(customerUserId: string, urls: string[]): void {
+function assertOwnPhotos(customerUserId: string, urls: string[], issueOrderId?: string): string[] {
+  const scoped: string[] = []
   for (const url of urls) {
-    if (!isOwnPhotoUrl(customerUserId, url)) {
+    if (issueOrderId && isOwnPhotoUrl(customerUserId, url, issueOrderId)) {
+      scoped.push(url)
+    } else if (!isOwnPhotoUrl(customerUserId, url)) {
       throw createHttpError(400, 'One of the photos could not be used. Please add it again.', {
         code: 'INVALID_ORDER_PHOTO',
       })
     }
   }
+  return scoped
 }
 
 // Matched against the parsed path, start to end: looking for the folder name anywhere in the string
 // would accept it in a query string, after `..`, or inside a Cloudinary "fetch another site" link.
-function isOwnPhotoUrl(customerUserId: string, value: string): boolean {
+function isOwnPhotoUrl(customerUserId: string, value: string, issueOrderId?: string): boolean {
   let url: URL
 
   try {
@@ -60,15 +64,21 @@ function isOwnPhotoUrl(customerUserId: string, value: string): boolean {
   }
 
   const [root, cloud, type, delivery, ...rest] = url.pathname.split('/')
-  if (root !== '' || cloud !== env.cloudinaryCloudName || type !== 'image' || delivery !== 'upload') return false
+  if (root !== '' || cloud !== env.cloudinaryCloudName || type !== 'image') return false
+  if (delivery !== 'upload' && !(issueOrderId && delivery === 'authenticated')) return false
   if (/^v\d+$/.test(rest[0] ?? '')) rest.shift()
 
-  const folder = [...env.cloudinaryUploadFolder.split('/').filter(Boolean), 'order-photos']
-  const [owner, file, ...extra] = rest.slice(folder.length)
+  const folder = [
+    ...env.cloudinaryUploadFolder.split('/').filter(Boolean),
+    issueOrderId ? 'issue-photos' : 'order-photos',
+  ]
+  const [owner, ...tail] = rest.slice(folder.length)
+  if (owner?.toLowerCase() !== customerUserId.toLowerCase()) return false
+  if (issueOrderId && tail.shift()?.toLowerCase() !== issueOrderId.toLowerCase()) return false
+  const [file, ...extra] = tail
   return (
     extra.length === 0 &&
     folder.every((segment, index) => rest[index] === segment) &&
-    owner?.toLowerCase() === customerUserId.toLowerCase() &&
     /^[\w.-]+$/.test(file ?? '')
   )
 }

@@ -5,6 +5,7 @@ import env from './config/env'
 import prisma from './lib/prisma'
 import { ensureBootstrapAdmin } from './services/bootstrap.service'
 import { registerInventorySyncRetrySweep } from './jobs/inventory-sync-retry-sweep'
+import { registerIssuePhotoCleanup } from './jobs/issue-photo-cleanup'
 import { registerShopOpenReminder } from './jobs/shop-open-reminder'
 
 async function startServer(): Promise<void> {
@@ -24,6 +25,7 @@ async function startServer(): Promise<void> {
     const server = app.listen(env.port, () => {
       console.log(`${env.appName} listening on port ${env.port}`)
       registerInventorySyncRetrySweep()
+      registerIssuePhotoCleanup()
       registerShopOpenReminder()
     })
 

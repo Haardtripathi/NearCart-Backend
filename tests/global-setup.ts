@@ -45,12 +45,11 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   console.log(`[global-setup] Pushing prisma/schema.prisma to disposable test DB: ${databaseUrl}`)
 
   execFileSync(
-    'npx',
+    process.execPath,
     [
-      'prisma',
+      path.resolve(process.cwd(), 'node_modules/prisma/build/index.js'),
       'db',
       'push',
-      '--accept-data-loss',
       '--schema=./prisma/schema.prisma',
       // Prisma 7's `db push` reads the datasource URL from `prisma.config.ts`'s `adapter`
       // callback, not from an env var passed to the child process — that callback resolves
@@ -66,8 +65,16 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       env: {
         ...process.env,
         ...parsedEnv.parsed,
-        // Explicit, not just spread — this is the one value this whole guard exists to pin down.
+        // Pin Prisma's own dotenv/config load to the guarded test file. Otherwise its child
+        // process can read the backend's default .env, which may contain production credentials.
+        DOTENV_CONFIG_PATH: envPath,
+        // Explicit, not just spread — these values keep all test resources disposable/local.
         DATABASE_URL: databaseUrl,
+        DATABASE_AUTH_TOKEN: '',
+        REDIS_URL: '',
+        // Prisma 7's local libSQL adapter schema engine exits without diagnostics under the
+        // packaged Node runtime unless its Rust logger is enabled; debug also surfaces failures.
+        RUST_LOG: 'debug',
         NODE_ENV: 'test',
       },
     },

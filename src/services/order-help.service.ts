@@ -4,11 +4,14 @@
  * makes sure the photos are their own, and alerts them when there is an answer.
  */
 import prisma from '../lib/prisma'
+import type { HttpError } from '../types/http'
 import { callForOrder, loadCustomerOrderTarget, type OrderTarget } from './inventory-order-proxy.service'
+import { claimIssuePhotos, markIssuePhotosLinked } from './issue-photo-uploads.service'
 import { assertOwnPhotos } from './photo-items.service'
 import { sendPushToCustomer } from './push-notification.service'
 
 interface CaseView {
+  id: string
   order: { shopName: string }
 }
 
@@ -20,16 +23,30 @@ const forCustomer = (item: CaseView, order: OrderTarget) => ({
 
 async function getOrderHelp(orderId: string, userId: string) {
   const order = await loadCustomerOrderTarget(orderId, userId)
-  // The shop doesn't have the order yet: nothing to ask about, and no reason for an error screen.
-  if (!order.inventorySalesOrderId) return { orderNumber: null, answers: [], topics: [], items: [], cases: [] }
-  const help = await callForOrder<{ cases: CaseView[] }>(order, 'help')
-  return { ...help, cases: help.cases.map((item) => forCustomer(item, order)) }
+  const empty = { orderNumber: null, answers: [], topics: [], items: [], cases: [] }
+  const unavailable = (availability: 'SYNCING' | 'UNAVAILABLE') =>
+    ({ ...empty, availability })
+  if (!order.inventorySalesOrderId) {
+    return order.status === 'PENDING_CONFIRMATION' ? unavailable('SYNCING') : empty
+  }
+  if (!order.organizationId) return unavailable('UNAVAILABLE')
+  try {
+    const help = await callForOrder<{ cases: CaseView[] }>(order, 'help')
+    return { ...help, cases: help.cases.map((item) => forCustomer(item, order)) }
+  } catch (error) {
+    if ([502, 503, 504].includes((error as HttpError | null)?.status ?? 0)) return unavailable('UNAVAILABLE')
+    throw error
+  }
 }
 
-async function openOrderCase(orderId: string, userId: string, body: { photos: string[] }) {
+async function openOrderCase(orderId: string, userId: string, body: { clientRequestId: string; photos: string[] }) {
   const order = await loadCustomerOrderTarget(orderId, userId)
-  assertOwnPhotos(userId, body.photos)
-  return { item: forCustomer(await callForOrder<CaseView>(order, 'help/cases', { method: 'POST', body }), order) }
+  const scoped = assertOwnPhotos(userId, body.photos, order.id)
+  // Preserve the reservation if Inventory may have committed the report before a reply was lost.
+  await claimIssuePhotos(orderId, userId, body.clientRequestId, scoped)
+  const item = await callForOrder<CaseView>(order, 'help/cases', { method: 'POST', body })
+  await markIssuePhotosLinked(orderId, userId, body.clientRequestId, scoped)
+  return { item: forCustomer(item, order) }
 }
 
 async function actOnOrderCase(
