@@ -12,6 +12,7 @@ vi.mock('../../src/services/inventory-client.service', async () => {
 })
 
 import app from '../../src/app'
+import env from '../../src/config/env'
 import { bumpShopDirectoryGeneration } from '../../src/lib/cache'
 import prisma from '../../src/lib/prisma'
 import { createApprovedShop, registerVerifiedCustomer } from '../helpers/fixtures'
@@ -108,12 +109,12 @@ describe('shops too far to deliver', () => {
     expect(cart.status).toBe(400)
     expect(cart.body.message).toMatch(/only delivers within 3km/)
 
-    const checkout = await request(app)
+    const checkout = (basket: Record<string, unknown>) => request(app)
       .post('/api/orders')
       .set('Authorization', `Bearer ${customer.accessToken}`)
       .send({
         shopId: tooFar.shopId,
-        items,
+        ...basket,
         paymentMethod: 'COD',
         customerName: 'Test Customer',
         customerPhone: '9999999999',
@@ -122,8 +123,29 @@ describe('shops too far to deliver', () => {
         pincode: '395001',
         ...HOME,
       })
-    expect(checkout.status).toBe(400)
-    expect(checkout.body.message).toMatch(/only delivers within 3km/)
+    const photo = `https://res.cloudinary.com/${env.cloudinaryCloudName}/image/upload/v1/${env.cloudinaryUploadFolder}/order-photos/${customer.userId}/a.jpg`
+    // The second one: added while the address was near, then the address changed.
+    for (const basket of [{ items }, { items: [], photoItems: [{ quantity: 1, photos: [photo] }] }]) {
+      const refused = await checkout(basket)
+      expect(refused.status).toBe(400)
+      expect(refused.body.message).toMatch(/only delivers within 3km/)
+    }
     expect(await prisma.order.count({ where: { shopRecordId: tooFar.shopId } })).toBe(0)
+  })
+
+  it('and pickup-only shops are left out of product search and the category counts', async () => {
+    const category = 'Too Far Test Goods'
+    await prisma.shop.updateMany({ where: { name: { in: ['One Km', 'Pickup Only', 'Four Km'] } }, data: { category } })
+    bumpShopDirectoryGeneration()
+
+    const categories = await request(app).get('/api/public/categories').query({ lat: HOME.latitude, lng: HOME.longitude })
+    expect(categories.body.items).toContainEqual({ category, shopCount: 1 })
+
+    const search = await request(app)
+      .get('/api/public/search')
+      .query({ q: 'milk', category, lat: HOME.latitude, lng: HOME.longitude })
+    expect(search.status).toBe(200)
+    expect(JSON.stringify(search.body)).not.toContain('Pickup Only')
+    expect(search.body.meta).toMatchObject({ shopsSearched: 1 })
   })
 })

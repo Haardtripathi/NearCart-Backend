@@ -56,6 +56,13 @@ const PUBLIC_MAPPED_SHOP_WHERE = {
   inventoryBranchId: { not: null },
 }
 
+// The apps only offer delivery, so a pickup-only shop's products and category would lead customers
+// to a shop they can't order from.
+const PUBLIC_DELIVERING_SHOP_WHERE = {
+  ...PUBLIC_MAPPED_SHOP_WHERE,
+  deliveryEnabled: true,
+}
+
 // Platform default "nearby" radius (km), used when a shop hasn't configured its own
 // `serviceRadiusKm`. 2026-09-24 (owner): 3 km — this was a separate hardcoded 15 km while checkout
 // used env's 10 km, so a customer saw shops 7 km away that were never meant to be "nearby". Both
@@ -886,7 +893,7 @@ async function computePublicShopCategories(
       // Counting categories needs four columns, not whole shop rows.
       select: { category: true, latitude: true, longitude: true, serviceRadiusKm: true },
       where: {
-        ...PUBLIC_MAPPED_SHOP_WHERE,
+        ...PUBLIC_DELIVERING_SHOP_WHERE,
         ...(await buildServiceRangePrefilter(customerCoordinates)),
       },
     })
@@ -904,7 +911,7 @@ async function computePublicShopCategories(
 
   const grouped = await prisma.shop.groupBy({
     by: ['category'],
-    where: PUBLIC_MAPPED_SHOP_WHERE,
+    where: PUBLIC_DELIVERING_SHOP_WHERE,
     _count: { category: true },
     orderBy: { _count: { category: 'desc' } },
   })
@@ -976,7 +983,7 @@ async function fetchCandidateShops(
   customerCoordinates?: CustomerCoordinates | null,
 ): Promise<CandidateShops> {
   const where: Prisma.ShopWhereInput = {
-    ...PUBLIC_MAPPED_SHOP_WHERE,
+    ...PUBLIC_DELIVERING_SHOP_WHERE,
     ...(filters?.category ? { category: filters.category } : {}),
     // See listPublicShops above — `contains` for the same case-insensitivity reason, so
     // search/trending fan-out don't silently return zero candidate shops on a casing mismatch.
