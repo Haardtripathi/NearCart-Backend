@@ -68,7 +68,7 @@ if (isRemoteDatabase) {
 }
 
 const env = {
-  appName: process.env.APP_NAME || 'NearKart Main App',
+  appName: process.env.APP_NAME || 'NearCart',
   nodeEnv,
   port: parsePort(process.env.PORT, 5002),
   frontendUrl: process.env.FRONTEND_URL || defaultFrontendUrl,
@@ -105,7 +105,7 @@ const env = {
   adminBootstrapEmail: process.env.ADMIN_BOOTSTRAP_EMAIL || '',
   adminBootstrapPassword: process.env.ADMIN_BOOTSTRAP_PASSWORD || '',
   adminBootstrapFullName:
-    process.env.ADMIN_BOOTSTRAP_FULL_NAME || 'NearKart Platform Admin',
+    process.env.ADMIN_BOOTSTRAP_FULL_NAME || 'NearCart Platform Admin',
   otpProvider: process.env.OTP_PROVIDER || '',
   otpSenderId: process.env.OTP_SENDER_ID || '',
   otpApiKey: process.env.OTP_API_KEY || '',
@@ -123,17 +123,17 @@ const env = {
   // HTTPS call, same reasoning as resendApiKey below but with Brevo's un-restricted-recipient
   // free tier instead of Resend's own-email-only sandbox.
   brevoApiKey: process.env.BREVO_API_KEY || '',
-  brevoFrom: process.env.BREVO_FROM || 'NearKart <no-reply@nearkart.local>',
+  brevoFrom: process.env.BREVO_FROM || 'NearCart <no-reply@nearkart.local>',
   // Preferred over raw SMTP below when BREVO_API_KEY is unset — see config/mailer.ts. Resend's
   // HTTP API isn't affected by SMTP-port blocking either, but its free tier restricts sending to
   // the account's own email until a domain is verified there.
   resendApiKey: process.env.RESEND_API_KEY || '',
-  resendFrom: process.env.RESEND_FROM || 'NearKart <onboarding@resend.dev>',
+  resendFrom: process.env.RESEND_FROM || 'NearCart <onboarding@resend.dev>',
   smtpHost: process.env.SMTP_HOST || '',
   smtpPort: parsePort(process.env.SMTP_PORT, 587),
   smtpUser: process.env.SMTP_USER || '',
   smtpPass: process.env.SMTP_PASS || '',
-  smtpFrom: process.env.SMTP_FROM || 'NearKart <no-reply@nearkart.local>',
+  smtpFrom: process.env.SMTP_FROM || 'NearCart <no-reply@nearkart.local>',
   smtpSecure: process.env.SMTP_SECURE === 'true',
   googleMapsApiKey: process.env.GOOGLE_MAPS_API_KEY || '',
   weatherApiKey: process.env.WEATHER_API_KEY || '',
