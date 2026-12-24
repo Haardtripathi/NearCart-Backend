@@ -803,6 +803,21 @@ async function sendInventoryShopOpenReminder(input: {
   )
 }
 
+/**
+ * Tells the shop's back office what the admin decided about its listing, so the people who run the
+ * shop hear it at once. As above, only ids and the answer are sent; the wording is fixed there.
+ */
+async function sendInventoryListingDecision(input: {
+  organizationId: string
+  branchId: string
+  decision: 'APPROVED' | 'REJECTED'
+}): Promise<void> {
+  await inventoryRequest<unknown>(`${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/listing-decision`, {
+    method: 'POST',
+    body: { branchId: input.branchId, decision: input.decision },
+  })
+}
+
 export {
   callInventoryOrder,
   respondToInventoryPhotoItems,
@@ -820,6 +835,7 @@ export {
   pushSalesOrderToInventory,
   respondToInventoryPartialFulfilment,
   searchInventoryShops,
+  sendInventoryListingDecision,
   sendInventoryShopOpenReminder,
 }
 

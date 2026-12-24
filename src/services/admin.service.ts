@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client'
 
 import prisma from '../lib/prisma'
 import { bumpShopDirectoryGeneration } from '../lib/cache'
+import { sendInventoryListingDecision } from './inventory-client.service'
 import { listInventoryMappingOptions } from './public-storefront.service'
 import { buildMeta } from '../utils/response'
 import {
@@ -191,6 +192,15 @@ async function updateShopApproval(
 
   // Approving/rejecting a shop changes who is publicly listed.
   bumpShopDirectoryGeneration()
+
+  // The decision stands whether or not the shop could be told.
+  if (existingShop.approvalStatus !== approvalStatus && existingShop.inventoryOrganizationId && existingShop.inventoryBranchId) {
+    void sendInventoryListingDecision({
+      organizationId: existingShop.inventoryOrganizationId,
+      branchId: existingShop.inventoryBranchId,
+      decision: approvalStatus,
+    }).catch((error) => console.warn(`[admin] Could not tell shop ${shopId} about its approval`, error))
+  }
 
   return {
     item: mapShop(updatedShop),

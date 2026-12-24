@@ -8,6 +8,7 @@
  */
 import { randomUUID } from 'node:crypto'
 
+import { sendMail } from '../config/mailer'
 import prisma from '../lib/prisma'
 import { hashPassword } from '../utils/password'
 import type { InternalShopListingInput } from '../validation/internal.validation'
@@ -55,6 +56,27 @@ async function findOrCreateOwnerProfileId(input: InternalShopListingInput): Prom
   return profile.id
 }
 
+/** The shop waits, hidden from customers, until an admin looks at it: tell them it is there. */
+async function emailAdminsAboutWaitingShop(input: InternalShopListingInput): Promise<void> {
+  const admins = await prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { email: true } })
+  const lines = [
+    `${input.name} (${input.category}) signed up and is waiting for your approval. Customers can't see it until then.`,
+    `Owner: ${input.ownerName}, ${input.phone}`,
+    `Address: ${[input.addressLine1, input.addressLine2, input.city, input.pincode].filter(Boolean).join(', ')}`,
+    `On the map: https://www.google.com/maps?q=${input.latitude},${input.longitude}`,
+    'Open Approvals in the NearCart admin pages to decide.',
+  ]
+  const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+  for (const admin of admins) {
+    await sendMail({
+      to: admin.email,
+      subject: `New shop waiting: ${input.name}`,
+      text: lines.join('\n\n'),
+      html: lines.map((line) => `<p>${escape(line)}</p>`).join(''),
+    })
+  }
+}
+
 async function saveInternalShopListing(input: InternalShopListingInput) {
   const details = {
     name: input.name,
@@ -74,11 +96,12 @@ async function saveInternalShopListing(input: InternalShopListingInput) {
     OR: [{ inventoryBranchId: input.branchId }, { inventoryBranchId: null }],
   }
 
+  let isNew = false
   const shop = await createOrFind(
     () => prisma.shop.findFirst({ where: linked, orderBy: { createdAt: 'asc' } }),
     async () => {
       const ownerProfileId = await findOrCreateOwnerProfileId(input)
-      return prisma.shop.create({
+      const created = await prisma.shop.create({
         data: {
           ...details,
           // One id per branch, so two calls at once cannot list the same shop twice.
@@ -92,8 +115,15 @@ async function saveInternalShopListing(input: InternalShopListingInput) {
           memberships: { create: { ownerProfileId, role: 'OWNER' } },
         },
       })
+      isNew = true
+      return created
     },
   )
+  if (isNew) {
+    void emailAdminsAboutWaitingShop(input).catch((error) =>
+      console.warn(`[shop-listing] Could not email the admins about shop ${shop.id}`, error),
+    )
+  }
 
   // While it waits, the admin must see the shop's latest details. After the decision the listing
   // is the admin's: a later edit in the Partner app must not change an approved shop by itself.

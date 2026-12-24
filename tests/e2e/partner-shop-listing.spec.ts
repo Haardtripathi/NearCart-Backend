@@ -2,12 +2,14 @@
 import { randomUUID } from 'node:crypto'
 
 import request from 'supertest'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import app from '../../src/app'
+import * as mailer from '../../src/config/mailer'
 import env from '../../src/config/env'
 import prisma from '../../src/lib/prisma'
 import { updateShopApproval } from '../../src/services/admin.service'
+import * as inventory from '../../src/services/inventory-client.service'
 
 // Far from every other spec's shops.
 const SPOT = { latitude: 12.2958, longitude: 76.6394 }
@@ -39,6 +41,8 @@ async function nearbyIds() {
 }
 
 describe('listing a shop that signed up in the Partner app', () => {
+  afterEach(() => vi.restoreAllMocks())
+
   it('needs the internal token and complete details', async () => {
     expect((await request(app).put('/api/internal/shops/listing').send(listing())).status).toBe(403)
     expect((await put(listing({ latitude: null }))).status).toBe(400)
@@ -78,5 +82,31 @@ describe('listing a shop that signed up in the Partner app', () => {
     const shops = await prisma.shop.findMany({ where: { inventoryOrganizationId: body.organizationId } })
     expect(shops).toHaveLength(2)
     expect(new Set(shops.map((shop) => shop.ownerProfileId)).size).toBe(1)
+  })
+
+  it('emails the admins once when a shop starts waiting, and tells the shop once per decision', async () => {
+    const mail = vi.spyOn(mailer, 'sendMail').mockResolvedValue({ delivered: true })
+    const tell = vi.spyOn(inventory, 'sendInventoryListingDecision').mockResolvedValue()
+    const admin = await prisma.user.create({
+      data: { fullName: 'Listing Admin', email: `admin-${randomUUID()}@example.test`, passwordHash: 'x', role: 'ADMIN' },
+    })
+
+    const body = listing({ name: 'Meena <Stores>' })
+    const shopId = (await put(body)).body.item.shopId as string
+    await put(body)
+    const toAdmin = () => mail.mock.calls.map(([message]) => message).filter((message) => message.to === admin.email)
+    await vi.waitFor(() => expect(toAdmin()).toHaveLength(1))
+    expect(toAdmin()[0]).toMatchObject({ subject: 'New shop waiting: Meena <Stores>' })
+    expect(toAdmin()[0]!.html).toContain('Meena &lt;Stores&gt;')
+    await prisma.user.delete({ where: { id: admin.id } })
+
+    await updateShopApproval(shopId, 'APPROVED')
+    await updateShopApproval(shopId, 'APPROVED')
+    expect(tell.mock.calls).toEqual([[{ organizationId: body.organizationId, branchId: body.branchId, decision: 'APPROVED' }]])
+
+    // A shop that can't be told is still approved or rejected.
+    tell.mockRejectedValueOnce(new Error('down'))
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    expect((await updateShopApproval(shopId, 'REJECTED')).item.approvalStatus).toBe('REJECTED')
   })
 })
