@@ -2368,7 +2368,10 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   } else if (input.eventType === 'PARTIAL_PROPOSED') {
     // Item count is only needed for this one event type, so it is fetched here rather than
     // widening the order read at the top of this function for every event.
-    const totalItemCount = await prisma.orderItem.count({ where: { orderId: order.id } })
+    // Photo items the shop didn't have, or the customer took out, are no longer in the order.
+    const totalItemCount = await prisma.orderItem.count({
+      where: { orderId: order.id, OR: [{ photoStatus: null }, { photoStatus: { notIn: ['UNAVAILABLE', 'DECLINED'] } }] },
+    })
     body =
       buildPartialProposedNotificationBody(order.shopName, totalItemCount, input.partialFulfilment) ??
       copy.body
