@@ -10,6 +10,7 @@ import {
   checkInventoryAvailability,
   getInventoryCatalogProduct,
   listInventoryCatalog,
+  searchInventoryShops,
   listInventoryMarketplaceOrganizations,
   type InventoryAvailabilityResponse,
   type InventoryCatalogItem,
@@ -1183,6 +1184,69 @@ function searchRelevance(item: InventoryCatalogItem, query: string): number {
   return 10
 }
 
+interface ShopSearchAnswer {
+  groups: FannedOutShopCatalog[]
+  // What was searched for instead, when nothing matched and a typing slip could be put right.
+  correctedQuery: string | null
+  scoreOf: (item: InventoryCatalogItem) => number
+}
+
+/**
+ * Asks Inventory once for all shops. It knows everyday words ("doodh"), typing slips and pack sizes,
+ * and does in a few queries what one request per shop did in about ninety. An Inventory server from
+ * before that endpoint existed answers 404; then each shop is asked as before.
+ */
+async function searchCatalogsOfShops(
+  query: string,
+  shops: PublicShopSummaryRow[],
+  language?: string | null,
+): Promise<ShopSearchAnswer> {
+  if (shops.length === 0) return { groups: [], correctedQuery: null, scoreOf: () => 0 }
+  try {
+    const answer = await searchInventoryShops({
+      shops: shops.map((shop) => ({ organizationId: shop.inventoryOrganizationId!, branchId: shop.inventoryBranchId! })),
+      search: query,
+      limitPerShop: SEARCH_PER_SHOP_RESULT_CAP,
+      language,
+    })
+    const foundByBranch = new Map(answer.shops.map((found) => [found.branchId, found]))
+    return {
+      groups: shops.flatMap((shop) => {
+        const found = foundByBranch.get(shop.inventoryBranchId!)
+        return found ? [{ shop, items: found.items, totalItems: found.totalItems }] : []
+      }),
+      correctedQuery: answer.correctedSearch,
+      scoreOf: (item) => item.relevance ?? 0,
+    }
+  } catch (error) {
+    if ((error as { status?: number }).status !== 404) throw error
+  }
+
+  return { groups: await searchShopByShop(query, shops, language), correctedQuery: null, scoreOf: (item) => searchRelevance(item, query) }
+}
+
+async function searchShopByShop(query: string, shops: PublicShopSummaryRow[], language?: string | null): Promise<FannedOutShopCatalog[]> {
+  const plan = planProductSearch(query)
+  const answered = await fanOutCatalogAcrossShops(shops, (shop) => ({
+    organizationId: shop.inventoryOrganizationId!,
+    branchId: shop.inventoryBranchId!,
+    search: plan.search,
+    inStockOnly: true,
+    sort: 'featured',
+    page: 1,
+    limit: plan.limit,
+    language: language,
+  }))
+  return plan.keep
+    ? answered.map((group) => {
+        const matching = group.items.filter(plan.keep)
+        // Best matches first, so the per-shop cap below never cuts the right one.
+        const ranked = matching.sort((a, b) => searchRelevance(b, query) - searchRelevance(a, query))
+        return { ...group, items: ranked.slice(0, SEARCH_PER_SHOP_RESULT_CAP), totalItems: matching.length }
+      })
+    : answered
+}
+
 // v1 cross-shop search — a bounded parallel fan-out over the existing per-shop catalog
 // endpoint, not real search infrastructure (no cross-shop index exists). `meta.strategy`
 // documents this in the API response itself, not just here, so it isn't mistaken for
@@ -1204,29 +1268,11 @@ async function searchPublicCatalog(
     SEARCH_FANOUT_SHOP_CAP,
     options?.customerCoordinates,
   )
-  const plan = planProductSearch(query)
-  const answered = await fanOutCatalogAcrossShops(candidateShops, (shop) => ({
-    organizationId: shop.inventoryOrganizationId!,
-    branchId: shop.inventoryBranchId!,
-    search: plan.search,
-    inStockOnly: true,
-    sort: 'featured',
-    page: 1,
-    limit: plan.limit,
-    language: options?.language,
-  }))
-  const groups = plan.keep
-    ? answered.map((group) => {
-        const matching = group.items.filter(plan.keep)
-        // Best matches first, so the per-shop cap below never cuts the right one.
-        const ranked = matching.sort((a, b) => searchRelevance(b, query) - searchRelevance(a, query))
-        return { ...group, items: ranked.slice(0, SEARCH_PER_SHOP_RESULT_CAP), totalItems: matching.length }
-      })
-    : answered
+  const { groups, correctedQuery, scoreOf } = await searchCatalogsOfShops(query, candidateShops, options?.language)
   // Interleave EVERYTHING the shops returned (keeps shop variety among equals), then rank by
   // relevance — a stable sort, so ties keep the interleaved order — and only then cut to `limit`.
   const merged = interleaveShopResults(groups, Number.MAX_SAFE_INTEGER)
-    .map((entry, position) => ({ entry, position, score: searchRelevance(entry.item, query) }))
+    .map((entry, position) => ({ entry, position, score: scoreOf(entry.item) }))
     .sort((a, b) => b.score - a.score || a.position - b.position)
     .slice(0, limit)
     .map(({ entry }) => entry)
@@ -1258,6 +1304,7 @@ async function searchPublicCatalog(
       shopsSearched: candidateShops.length,
       shopsSucceeded: groups.length,
       shopsFailed: candidateShops.length - groups.length,
+      correctedQuery,
       strategy: 'bounded-parallel-fanout-v1',
     },
   }

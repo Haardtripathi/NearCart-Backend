@@ -72,6 +72,8 @@ interface InventoryCatalogItem {
   variantCount: number
   primaryVariantId: string
   translations?: Record<string, { name: string | null; description: string | null }>
+  // Only in a search over several shops: higher answers the search better.
+  relevance?: number
   variants?: Array<{
     id: string
     sku: string
@@ -381,6 +383,27 @@ async function listInventoryCatalog(input: {
       headers: withLanguageHeaders(input.language),
     },
   )
+}
+
+interface InventoryShopSearchResponse {
+  correctedSearch: string | null
+  // A shop that is not open for business is missing here.
+  shops: Array<{ organizationId: string; branchId: string; totalItems: number; items: InventoryCatalogItem[] }>
+}
+
+/** One search over several shops, in one request. Older Inventory servers answer 404. */
+async function searchInventoryShops(input: {
+  shops: Array<{ organizationId: string; branchId: string }>
+  search: string
+  limitPerShop: number
+  language?: string | null
+}) {
+  return inventoryRequest<InventoryShopSearchResponse>('/api/internal/marketplace/search', {
+    method: 'POST',
+    query: { lang: input.language ?? undefined },
+    body: { shops: input.shops, search: input.search, limitPerShop: input.limitPerShop, inStockOnly: true },
+    headers: withLanguageHeaders(input.language),
+  })
 }
 
 async function getInventoryCatalogProduct(input: {
@@ -796,6 +819,7 @@ export {
   listInventoryMarketplaceOrganizations,
   pushSalesOrderToInventory,
   respondToInventoryPartialFulfilment,
+  searchInventoryShops,
   sendInventoryShopOpenReminder,
 }
 

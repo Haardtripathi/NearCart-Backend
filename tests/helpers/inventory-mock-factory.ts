@@ -105,6 +105,11 @@ function createInventoryClientMock() {
       },
     })),
 
+    // As an Inventory server from before the combined search: each shop is then asked on its own.
+    searchInventoryShops: vi.fn(async () => {
+      throw Object.assign(new Error('Route not found'), { status: 404 })
+    }),
+
     // Not exercised by this suite (no test hits a single-product detail endpoint) — throwing
     // makes that fact loud instead of silently returning a fake product if something changes.
     getInventoryCatalogProduct: vi.fn(async () => {

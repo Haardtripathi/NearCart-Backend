@@ -13,7 +13,7 @@ vi.mock('../../src/services/inventory-client.service', async () => {
 import app from '../../src/app'
 import { bumpShopDirectoryGeneration } from '../../src/lib/cache'
 import prisma from '../../src/lib/prisma'
-import { listInventoryCatalog } from '../../src/services/inventory-client.service'
+import { listInventoryCatalog, searchInventoryShops } from '../../src/services/inventory-client.service'
 import { MIN_ORDERS } from '../../src/services/shop-delivery-times.service'
 import { createApprovedShop, registerVerifiedCustomer, type CustomerFixture, type ShopFixture } from '../helpers/fixtures'
 
@@ -240,5 +240,46 @@ describe('product search for the map', () => {
       etaRange: { minMinutes: 25, maxMinutes: 40 },
     })
     expect(response.body.meta.perShopTotals).toMatchObject({ [near.shopId]: 3, [nextDoor.shopId]: 1 })
+  })
+
+  it('asks Inventory once for all shops, ranks across them and passes on the corrected words', async () => {
+    const branchOf = async (shop: ShopFixture) =>
+      (await prisma.shop.findUniqueOrThrow({ where: { id: shop.shopId } })).inventoryBranchId!
+    const [nearBranch, nextDoorBranch, farBranch] = await Promise.all([near, nextDoor, farWide].map(branchOf))
+    vi.mocked(listInventoryCatalog).mockClear()
+    vi.mocked(searchInventoryShops).mockClear()
+    vi.mocked(searchInventoryShops).mockImplementationOnce(async (input) => {
+      const found = (branchId: string, totalItems: number, items: Array<ReturnType<typeof product> & { relevance: number }>) => ({
+        organizationId: input.shops.find((shop) => shop.branchId === branchId)!.organizationId, branchId, totalItems, items,
+      })
+      return {
+        correctedSearch: 'doodh',
+        shops: [
+          found(nearBranch, 12, [{ ...product('toned', 'Amul Taaza', 29, 'Milk'), relevance: 100 }, { ...product('choc', 'Milk Chocolate', 45, 'Chocolates'), relevance: 40 }]),
+          found(nextDoorBranch, 1, [{ ...product('gold', 'Amul Gold', 34, 'Milk'), relevance: 100 }]),
+        ],
+      }
+    })
+
+    const response = await request(app).get('/api/public/search').query({ ...AT, q: 'dhoodh', limit: 60 })
+    expect(response.status).toBe(200)
+    expect(response.body.items.map((item: Card) => item.name)).toEqual(['Amul Taaza', 'Amul Gold', 'Milk Chocolate'])
+    expect(response.body.items[0].relevance).toBeUndefined()
+    expect(response.body.meta).toMatchObject({
+      correctedQuery: 'doodh',
+      perShopTotals: { [near.shopId]: 12, [nextDoor.shopId]: 1 },
+      // The shop Inventory left out is not open for business.
+      shopsSearched: 3, shopsSucceeded: 2, shopsFailed: 1,
+    })
+    expect(searchInventoryShops).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(searchInventoryShops).mock.calls[0]![0].shops.map((shop) => shop.branchId).sort()).toEqual([nearBranch, nextDoorBranch, farBranch].sort())
+    expect(listInventoryCatalog).not.toHaveBeenCalled()
+  })
+
+  it('says so when Inventory is down, instead of asking every shop on its own', async () => {
+    vi.mocked(listInventoryCatalog).mockClear()
+    vi.mocked(searchInventoryShops).mockRejectedValueOnce(Object.assign(new Error('Inventory is down'), { status: 502 }))
+    expect((await request(app).get('/api/public/search').query({ ...AT, q: 'milk' })).status).toBe(502)
+    expect(listInventoryCatalog).not.toHaveBeenCalled()
   })
 })
