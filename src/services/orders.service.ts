@@ -122,7 +122,8 @@ async function createOrderNumber(
   transaction: Prisma.TransactionClient,
   placedAt: Date,
 ): Promise<string> {
-  const datePrefix = placedAt.toISOString().slice(0, 10).replaceAll('-', '')
+  // The day in India: in UTC, orders before 05:30 carried yesterday's date.
+  const datePrefix = placedAt.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' }).replaceAll('-', '')
   const orderNumberPrefix = `NC-${datePrefix}-`
 
   // The MAX is computed in SQLite rather than by pulling every one of today's order numbers over
@@ -1684,6 +1685,40 @@ async function reconcileOrderWithInventory(
   return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems }
 }
 
+/**
+ * The customer's other orders that come with this one: one driver brings them together and asks
+ * for the cash of all of them at the door, so the customer has to know that sum, not only this
+ * bill. Only for the customer: a shop must not see what was bought elsewhere.
+ */
+async function findSameTripOrders(order: Order, accessContext: OrderAccessContext) {
+  if (accessContext.role !== 'CUSTOMER' || !order.combinedDelivery || !order.checkoutGroupId) return null
+
+  const others = await prisma.order.findMany({
+    where: {
+      checkoutGroupId: order.checkoutGroupId,
+      customerUserId: order.customerUserId,
+      combinedDelivery: true,
+      id: { not: order.id },
+      status: { notIn: ['REJECTED', 'CANCELLED'] },
+    },
+    select: { id: true, orderNumber: true, shopName: true, status: true, totalAmount: true, paymentMethod: true, paymentStatus: true, driverPhone: true },
+    orderBy: { placedAt: 'asc' },
+  })
+  // A shop that packed much later can end up with a driver of its own.
+  const together = others.filter((other) => !order.driverPhone || !other.driverPhone || other.driverPhone === order.driverPhone)
+  if (together.length === 0) return null
+
+  const owed = [order, ...together].filter(
+    (each) => each.paymentMethod === 'COD' && each.paymentStatus !== 'PAID' && !TERMINAL_ORDER_STATUSES.has(each.status),
+  )
+  return {
+    orders: together.map(({ id, orderNumber, shopName, status, totalAmount }) => ({ id, orderNumber, shopName, status, totalAmount })),
+    // Null once there is nothing to add up: paid, delivered, or only one of them still to come.
+    cashToPay: owed.length > 1 ? Math.round(owed.reduce((sum, each) => sum + each.totalAmount, 0) * 100) / 100 : null,
+    ordersToPay: owed.length,
+  }
+}
+
 async function getOrderById(orderId: string, accessContext: OrderAccessContext) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -1734,9 +1769,10 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
   // `partialFulfilment` is read live from the shop's back office on every fetch and never
   // stored here — the shop owns it, and a stale local copy of "do you approve this?" would be
   // worse than none. Null when there is nothing to review, or when the bridge was unreachable.
-  const [driverAcceptedAt, rejectionReason] = await Promise.all([
+  const [driverAcceptedAt, rejectionReason, sameTrip] = await Promise.all([
     findDriverAcceptedAt(refreshedOrder),
     findRejectionReason(refreshedOrder),
+    findSameTripOrders(refreshedOrder, accessContext),
   ])
 
   return {
@@ -1746,6 +1782,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
     // driver…"); a date = "<driver> is on the way". See findDriverAcceptedAt.
     driverAcceptedAt,
     rejectionReason,
+    sameTrip,
     tracking,
     loyaltyRedemption,
     partialFulfilment,
