@@ -106,12 +106,26 @@ const deleteAccountSchema = z.object({ password: z.string().min(1, 'Enter your p
 
 const recordId = z.string().trim().min(1).max(100)
 
+// Shops read this word, so only what a product can be called: letters, digits and a little punctuation.
+const searchMissSchema = z.object({
+  q: z
+    .string()
+    .trim()
+    .min(3)
+    .max(40)
+    .regex(/^[\p{L}\p{M}\p{N} .,&%'’+/-]+$/u)
+    .regex(/\p{L}.*\p{L}/u),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+})
+
 const stockAlertSchema = z.object({ shopId: recordId, productId: recordId, variantId: recordId })
 
 export {
   createAddressSchema,
   deleteAccountSchema,
   registerDeviceTokenSchema,
+  searchMissSchema,
   stockAlertSchema,
   updateAddressSchema,
   updateCustomerProfileSchema,

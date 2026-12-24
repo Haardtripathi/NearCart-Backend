@@ -1,6 +1,7 @@
 import { Router } from 'express'
 
 import {
+  listShopDemandHandler,
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
   saveShopListingHandler,
@@ -12,6 +13,7 @@ const router = Router()
 
 router.use('/internal', requireInternalServiceAuth)
 router.post('/internal/order-events', receiveInventoryOrderEventHandler)
+router.get('/internal/shops/demand', listShopDemandHandler)
 router.get('/internal/shops/today-status', listShopsTodayStatusHandler)
 router.patch('/internal/shops/today-status', updateShopsTodayStatusHandler)
 router.put('/internal/shops/listing', saveShopListingHandler)

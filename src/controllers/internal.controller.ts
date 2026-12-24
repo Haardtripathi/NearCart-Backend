@@ -13,6 +13,7 @@ import {
 import { kvDel, kvSetNx } from '../lib/kvStore'
 import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
 import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
+import { listShopDemand } from '../services/search-misses.service'
 import { internalShopListingSchema } from '../validation/internal.validation'
 import { updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
@@ -185,7 +186,26 @@ async function saveShopListingHandler(
   }
 }
 
+const shopDemandScopeSchema = z.object({
+  organizationId: z.string().trim().min(1),
+  /** Separated by commas; left out means every branch. */
+  branchIds: z
+    .string()
+    .transform((ids) => ids.split(',').filter(Boolean))
+    .optional(),
+})
+
+/** What customers near this organization's shops look for and wait for. */
+async function listShopDemandHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    response.status(200).json({ item: await listShopDemand(shopDemandScopeSchema.parse(request.query)) })
+  } catch (error) {
+    next(error)
+  }
+}
+
 export {
+  listShopDemandHandler,
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
   saveShopListingHandler,

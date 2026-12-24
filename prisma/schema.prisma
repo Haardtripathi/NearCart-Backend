@@ -81,6 +81,7 @@ model User {
   orderReviews     OrderReview[]
   favoriteShops    FavoriteShop[]
   stockAlerts      StockAlert[]
+  searchMisses     SearchMiss[]
   couponRedemptions CouponRedemption[]
 }
 
@@ -492,6 +493,22 @@ model StockAlert {
 
   @@unique([userId, variantId])
   @@index([shopId])
+}
+
+// A search that found nothing near the customer (services/search-misses.service.ts). Shops see the
+// word and how many customers typed it. The place is rounded to about a kilometre; rows older than
+// 30 days are not used and go with the customer's next search or with the account.
+model SearchMiss {
+  id        String   @id @default(cuid())
+  userId    String
+  term      String
+  latitude  Float
+  longitude Float
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, term])
+  @@index([createdAt])
 }
 
 // Round-2 promo/coupon feature. A shop-agnostic, platform-level coupon (v1 — no per-shop
