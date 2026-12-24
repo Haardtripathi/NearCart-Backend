@@ -1,4 +1,4 @@
-import { orderPhotoRateLimiter } from '../middleware/rateLimit'
+import { authRateLimiter, orderPhotoRateLimiter } from '../middleware/rateLimit'
 import { uploadOrderPhotoHandler } from '../modules/uploads/uploads.controller'
 import { parseShopLogoUpload } from '../modules/uploads/uploads.routes'
 import { Router } from 'express'
@@ -21,6 +21,7 @@ import {
 // COUPONS DISABLED 2026-09-26 (owner): uncomment to bring back (and restore the route below).
 // import { validateCouponHandler } from '../controllers/coupon.controller'
 import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
+import { deleteCustomerAccountHandler } from '../controllers/account-deletion.controller'
 import { addStockAlertHandler, listStockAlertsHandler, removeStockAlertHandler } from '../controllers/stock-alerts.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
 
@@ -32,6 +33,8 @@ router.use(requireAuth, requireRole('CUSTOMER'))
 router.post('/order-photos', orderPhotoRateLimiter, parseShopLogoUpload, uploadOrderPhotoHandler)
 router.get('/profile', getCustomerProfileHandler)
 router.patch('/profile', updateCustomerProfileHandler)
+// Checks the password, so it is limited like signing in. POST: some proxies drop the body of a DELETE.
+router.post('/account/delete', authRateLimiter, deleteCustomerAccountHandler)
 router.get('/addresses', listCustomerAddressesHandler)
 router.post('/addresses', createCustomerAddressHandler)
 router.patch('/addresses/:id', updateCustomerAddressHandler)

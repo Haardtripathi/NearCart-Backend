@@ -102,12 +102,15 @@ type CreateAddressInput = z.infer<typeof createAddressSchema>
 type UpdateAddressInput = z.infer<typeof updateAddressSchema>
 type RegisterDeviceTokenInput = z.infer<typeof registerDeviceTokenSchema>
 
+const deleteAccountSchema = z.object({ password: z.string().min(1, 'Enter your password.').max(200) })
+
 const recordId = z.string().trim().min(1).max(100)
 
 const stockAlertSchema = z.object({ shopId: recordId, productId: recordId, variantId: recordId })
 
 export {
   createAddressSchema,
+  deleteAccountSchema,
   registerDeviceTokenSchema,
   stockAlertSchema,
   updateAddressSchema,
