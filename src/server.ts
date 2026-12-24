@@ -7,6 +7,7 @@ import { ensureBootstrapAdmin } from './services/bootstrap.service'
 import { registerInventorySyncRetrySweep } from './jobs/inventory-sync-retry-sweep'
 import { registerIssuePhotoCleanup } from './jobs/issue-photo-cleanup'
 import { registerShopOpenReminder } from './jobs/shop-open-reminder'
+import { registerStockAlerts } from './jobs/stock-alerts'
 
 async function startServer(): Promise<void> {
   try {
@@ -27,6 +28,7 @@ async function startServer(): Promise<void> {
       registerInventorySyncRetrySweep()
       registerIssuePhotoCleanup()
       registerShopOpenReminder()
+      registerStockAlerts()
     })
 
     // The phone apps keep a connection open and send on it every 10 to 15 seconds. Node closes an idle

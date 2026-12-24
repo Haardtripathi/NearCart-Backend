@@ -21,6 +21,7 @@ import {
 // COUPONS DISABLED 2026-09-26 (owner): uncomment to bring back (and restore the route below).
 // import { validateCouponHandler } from '../controllers/coupon.controller'
 import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
+import { addStockAlertHandler, listStockAlertsHandler, removeStockAlertHandler } from '../controllers/stock-alerts.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
 
 const router = Router()
@@ -42,6 +43,9 @@ router.get('/favorites/shops', listFavoriteShopsHandler)
 router.get('/favorites/shops/ids', listFavoriteShopIdsHandler)
 router.post('/favorites/shops/:shopId', addFavoriteShopHandler)
 router.delete('/favorites/shops/:shopId', removeFavoriteShopHandler)
+router.get('/stock-alerts', listStockAlertsHandler)
+router.post('/stock-alerts', addStockAlertHandler)
+router.delete('/stock-alerts/:variantId', removeStockAlertHandler)
 // COUPONS DISABLED 2026-09-26 (owner): coupons are off — answer 410 so old app builds show a clear
 // message instead of previewing a discount the order would never apply. Uncomment to bring back:
 // router.post('/coupons/validate', validateCouponHandler)

@@ -80,6 +80,7 @@ model User {
   shopOwnerProfile ShopOwnerProfile?
   orderReviews     OrderReview[]
   favoriteShops    FavoriteShop[]
+  stockAlerts      StockAlert[]
   couponRedemptions CouponRedemption[]
 }
 
@@ -159,6 +160,7 @@ model Shop {
   orders         Order[]
   reviews        OrderReview[]
   favoritedBy    FavoriteShop[]
+  stockAlerts    StockAlert[]
   ownerProfile   ShopOwnerProfile   @relation(fields: [ownerProfileId], references: [id], onDelete: Cascade)
 
   @@index([ownerProfileId])
@@ -472,6 +474,23 @@ model FavoriteShop {
 
   @@unique([userId, shopId])
   @@index([userId])
+  @@index([shopId])
+}
+
+// "Tell me when it's back" on a sold-out item (services/stock-alerts.service.ts). A row lives until
+// the push is sent, the customer takes it back, or it gets too old. Product and variant ids are
+// NearCart-Inventory's.
+model StockAlert {
+  id        String   @id @default(cuid())
+  userId    String
+  shopId    String
+  productId String
+  variantId String
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shop      Shop     @relation(fields: [shopId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, variantId])
   @@index([shopId])
 }
 
