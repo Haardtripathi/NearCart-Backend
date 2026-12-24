@@ -5,12 +5,19 @@ import env from '../config/env'
 import prisma from '../lib/prisma'
 import { kvDel, kvGet, kvIncr, kvSet, kvTtlRemaining } from '../lib/kvStore'
 import { createHttpError } from '../utils/httpError'
+import { hashPassword } from '../utils/password'
+import { normalizeEmail } from '../utils/user'
 import type { HttpError } from '../types/http'
 
-const OTP_PURPOSE = 'email-verification'
+type OtpPurpose = 'email-verification' | 'password-reset'
 
-function otpKey(kind: 'code' | 'cooldown' | 'attempts', userId: string): string {
-  return `otp:${OTP_PURPOSE}:${kind}:${userId}`
+/** Password codes one account can ask for in a day; each allows a few guesses. */
+const PASSWORD_CODES_PER_DAY = 10
+
+const NO_CODE_MESSAGE = 'No active verification code found. Please request a new one.'
+
+function otpKey(purpose: OtpPurpose, kind: 'code' | 'cooldown' | 'attempts' | 'today', userId: string): string {
+  return `otp:${purpose}:${kind}:${userId}`
 }
 
 function generateOtpCode(): string {
@@ -72,10 +79,63 @@ async function withCleanErrors<T>(
   }
 }
 
+interface CodeMail {
+  subject: string
+  text: string
+  html: string
+}
+
 /**
- * Generates a fresh 6-digit OTP, stores its hash in Redis (or the in-memory
- * fallback) with a ~10min TTL, and emails it to the user. Enforces a resend
- * cooldown so the endpoint can't be hammered to re-trigger email sends.
+ * Stores a fresh code's hash (Redis, or the in-memory fallback) and emails the code. When the email
+ * fails, the code and its cooldown are taken back, so asking again works at once instead of
+ * answering "please wait" for a code that never arrived.
+ */
+async function issueCode(
+  purpose: OtpPurpose,
+  user: { id: string; email: string },
+  mail: (code: string, ttlMinutes: number) => CodeMail,
+): Promise<{ delivered: boolean }> {
+  const code = generateOtpCode()
+
+  await kvSet(otpKey(purpose, 'code', user.id), hashOtpCode(code), env.otpTtlSeconds)
+  await kvDel(otpKey(purpose, 'attempts', user.id))
+  await kvSet(otpKey(purpose, 'cooldown', user.id), '1', env.otpResendCooldownSeconds)
+
+  try {
+    return await sendMail({ to: user.email, ...mail(code, Math.round(env.otpTtlSeconds / 60)) })
+  } catch (error) {
+    await kvDel(otpKey(purpose, 'code', user.id))
+    await kvDel(otpKey(purpose, 'cooldown', user.id))
+    throw error
+  }
+}
+
+/** Passes only for the right code, once. Counts attempts to slow down guessing. */
+async function useCode(purpose: OtpPurpose, userId: string, submittedCode: string): Promise<void> {
+  const storedHash = await kvGet(otpKey(purpose, 'code', userId))
+
+  if (!storedHash) {
+    throw createHttpError(400, NO_CODE_MESSAGE)
+  }
+
+  const attempts = await kvIncr(otpKey(purpose, 'attempts', userId), env.otpTtlSeconds)
+
+  if (attempts > env.otpMaxVerifyAttempts) {
+    await kvDel(otpKey(purpose, 'code', userId))
+    throw createHttpError(429, 'Too many incorrect attempts. Please request a new code.')
+  }
+
+  if (!safeCompareHashes(hashOtpCode(submittedCode), storedHash)) {
+    throw createHttpError(400, 'Invalid or expired verification code')
+  }
+
+  await kvDel(otpKey(purpose, 'code', userId))
+  await kvDel(otpKey(purpose, 'attempts', userId))
+}
+
+/**
+ * Emails a code that proves the account's address. Enforces a resend cooldown so the endpoint
+ * can't be hammered to re-trigger email sends.
  */
 async function requestEmailVerificationOtp(user: {
   id: string
@@ -88,7 +148,7 @@ async function requestEmailVerificationOtp(user: {
   }
 
   return withCleanErrors('send', async () => {
-    const cooldownRemaining = await kvTtlRemaining(otpKey('cooldown', user.id))
+    const cooldownRemaining = await kvTtlRemaining(otpKey('email-verification', 'cooldown', user.id))
 
     if (cooldownRemaining > 0) {
       throw createHttpError(
@@ -98,60 +158,23 @@ async function requestEmailVerificationOtp(user: {
       )
     }
 
-    const code = generateOtpCode()
-
-    await kvSet(otpKey('code', user.id), hashOtpCode(code), env.otpTtlSeconds)
-    await kvDel(otpKey('attempts', user.id))
-    await kvSet(otpKey('cooldown', user.id), '1', env.otpResendCooldownSeconds)
-
-    const ttlMinutes = Math.round(env.otpTtlSeconds / 60)
-    const { delivered } = await sendMail({
-      to: user.email,
+    const { delivered } = await issueCode('email-verification', user, (code, ttlMinutes) => ({
       subject: `${env.appName} verification code`,
       text: `Hi ${user.fullName},\n\nYour ${env.appName} verification code is ${code}. It expires in ${ttlMinutes} minutes.\n\nIf you didn't request this, you can ignore this email.`,
       html: `<p>Hi ${user.fullName},</p><p>Your ${env.appName} verification code is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px;">${code}</p><p>It expires in ${ttlMinutes} minutes. If you didn't request this, you can ignore this email.</p>`,
-    })
+    }))
 
     return { cooldownSeconds: env.otpResendCooldownSeconds, delivered }
   })
 }
 
-/**
- * Verifies a submitted OTP against the stored hash and, on success, sets
- * `User.isVerified = true`. Tracks failed attempts (capped by
- * OTP_MAX_VERIFY_ATTEMPTS) to slow down brute-force guessing of the 6-digit
- * code within its TTL window.
- */
+/** Checks the emailed code and, on success, sets `User.isVerified = true`. */
 async function verifyEmailVerificationOtp(
   userId: string,
   submittedCode: string,
 ): Promise<void> {
   return withCleanErrors('verify', async () => {
-    const storedHash = await kvGet(otpKey('code', userId))
-
-    if (!storedHash) {
-      throw createHttpError(
-        400,
-        'No active verification code found. Please request a new one.',
-      )
-    }
-
-    const attempts = await kvIncr(otpKey('attempts', userId), env.otpTtlSeconds)
-
-    if (attempts > env.otpMaxVerifyAttempts) {
-      await kvDel(otpKey('code', userId))
-      throw createHttpError(
-        429,
-        'Too many incorrect attempts. Please request a new code.',
-      )
-    }
-
-    if (!safeCompareHashes(hashOtpCode(submittedCode), storedHash)) {
-      throw createHttpError(400, 'Invalid or expired verification code')
-    }
-
-    await kvDel(otpKey('code', userId))
-    await kvDel(otpKey('attempts', userId))
+    await useCode('email-verification', userId, submittedCode)
 
     await prisma.user.update({
       where: { id: userId },
@@ -160,4 +183,50 @@ async function verifyEmailVerificationOtp(
   })
 }
 
-export { requestEmailVerificationOtp, verifyEmailVerificationOtp }
+/**
+ * "Forgot password?": emails a code for a new password. The answer never says whether the address
+ * has an account; asking again within the cooldown is answered the same way, and the code that
+ * went out still works.
+ */
+async function requestPasswordCode(emailInput: string): Promise<void> {
+  const user = await prisma.user.findUnique({ where: { email: normalizeEmail(emailInput) } })
+  if (!user?.isActive) return
+
+  return withCleanErrors('send', async () => {
+    if ((await kvTtlRemaining(otpKey('password-reset', 'cooldown', user.id))) > 0) return
+
+    const today = Number(await kvGet(otpKey('password-reset', 'today', user.id))) || 0
+    if (today >= PASSWORD_CODES_PER_DAY) {
+      throw createHttpError(429, "You've asked for too many codes today. Try again tomorrow, or contact support.")
+    }
+
+    await issueCode('password-reset', user, (code, ttlMinutes) => ({
+      subject: `Your code for a new ${env.appName} password`,
+      text: `Your code to choose a new password is ${code}. It expires in ${ttlMinutes} minutes.\n\nNever share this code: ${env.appName} will not ask you for it. If you did not ask for a new password, ignore this email and your password stays as it is.`,
+      html: `<p>Enter this code in the app to choose a new password:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px;">${code}</p><p>It expires in ${ttlMinutes} minutes.</p><p>Never share this code: ${env.appName} will not ask you for it. If you did not ask for a new password, ignore this email and your password stays as it is.</p>`,
+    }))
+    await kvIncr(otpKey('password-reset', 'today', user.id), 24 * 60 * 60)
+  })
+}
+
+/**
+ * Sets a new password with the emailed code and signs the account out everywhere. The code also
+ * proves who owns the inbox, so it verifies the email as well.
+ */
+async function resetPasswordWithCode(input: { email: string; code: string; password: string }): Promise<void> {
+  const user = await prisma.user.findUnique({ where: { email: normalizeEmail(input.email) } })
+  if (!user?.isActive) {
+    throw createHttpError(400, NO_CODE_MESSAGE)
+  }
+
+  return withCleanErrors('verify', async () => {
+    await useCode('password-reset', user.id, input.code)
+    const passwordHash = await hashPassword(input.password)
+    await prisma.$transaction([
+      prisma.user.update({ where: { id: user.id }, data: { passwordHash, isVerified: true } }),
+      prisma.refreshToken.deleteMany({ where: { userId: user.id } }),
+    ])
+  })
+}
+
+export { requestEmailVerificationOtp, requestPasswordCode, resetPasswordWithCode, verifyEmailVerificationOtp }

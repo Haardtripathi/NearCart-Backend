@@ -8,9 +8,9 @@ import {
   registerCustomerHandler,
   registerShopOwnerHandler,
 } from '../controllers/auth.controller'
-import { sendOtpHandler, verifyOtpHandler } from '../controllers/otp.controller'
+import { forgotPasswordHandler, resetPasswordHandler, sendOtpHandler, verifyOtpHandler } from '../controllers/otp.controller'
 import { requireAuth } from '../middleware/auth'
-import { authRateLimiter, otpRateLimiter } from '../middleware/rateLimit'
+import { authRateLimiter, otpRateLimiter, passwordRateLimiter } from '../middleware/rateLimit'
 
 const router = Router()
 
@@ -28,6 +28,10 @@ router.post('/login', authRateLimiter, loginHandler)
 router.post('/logout', logoutHandler)
 router.get('/me', requireAuth, meHandler)
 router.post('/refresh', refreshHandler)
+
+// "Forgot password?": an emailed code sets a new password.
+router.post('/forgot-password', passwordRateLimiter, forgotPasswordHandler)
+router.post('/reset-password-code', passwordRateLimiter, resetPasswordHandler)
 
 // Email OTP verification (sets User.isVerified = true on success).
 router.post('/otp/send', requireAuth, otpRateLimiter, sendOtpHandler)

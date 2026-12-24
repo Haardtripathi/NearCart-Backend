@@ -14,19 +14,21 @@ const optionalTrimmedString = z
 // copies had the same gap at registration time, closed the same way.
 const MAX_NAME_LENGTH = 150
 
+const passwordSchema = z
+  .string()
+  .min(8, 'Password must be at least 8 characters long')
+  // bcrypt silently truncates at 72 bytes — without this cap, two different passwords
+  // sharing the same first-72-byte prefix hash identically and authenticate as the same
+  // password, and a user typing a long passphrase gets no indication that the tail of it
+  // is being ignored. Rejecting up front with a clear message is strictly safer than that
+  // silent truncation.
+  .max(72, 'Password must be at most 72 characters long')
+
 const baseRegisterSchema = z.object({
   fullName: z.string().trim().min(2, 'Full name must be at least 2 characters').max(MAX_NAME_LENGTH),
   email: z.string().trim().email('Email must be valid'),
   phone: optionalAccountPhone,
-  password: z
-    .string()
-    .min(8, 'Password must be at least 8 characters long')
-    // bcrypt silently truncates at 72 bytes — without this cap, two different passwords
-    // sharing the same first-72-byte prefix hash identically and authenticate as the same
-    // password, and a user typing a long passphrase gets no indication that the tail of it
-    // is being ignored. Rejecting up front with a clear message is strictly safer than that
-    // silent truncation.
-    .max(72, 'Password must be at most 72 characters long'),
+  password: passwordSchema,
 })
 
 const registerCustomerSchema = baseRegisterSchema
@@ -51,6 +53,7 @@ type LoginInput = z.infer<typeof loginSchema>
 
 export {
   loginSchema,
+  passwordSchema,
   registerCustomerSchema,
   registerShopOwnerSchema,
 }

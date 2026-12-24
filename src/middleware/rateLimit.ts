@@ -1,5 +1,5 @@
 import type { RequestHandler } from 'express'
-import rateLimit, { type Options } from 'express-rate-limit'
+import rateLimit, { ipKeyGenerator, type Options } from 'express-rate-limit'
 import { RedisStore } from 'rate-limit-redis'
 
 import { getRedisClient } from '../config/redis'
@@ -89,6 +89,20 @@ const otpRateLimiter = buildRateLimiter('otp', {
 })
 
 /**
+ * "Forgot password?": counted per network AND address, because many phones share one internet
+ * address and must not use up each other's tries. The codes have their own cooldown and daily limit.
+ */
+const passwordRateLimiter = buildRateLimiter('password', {
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  keyGenerator: (request) => `${ipKeyGenerator(request.ip ?? '')}|${String(request.body?.email ?? '').trim().toLowerCase().slice(0, 200)}`,
+  message: {
+    success: false,
+    message: 'Too many tries. Please wait a few minutes and try again.',
+  },
+})
+
+/**
  * Limiter for the location/maps proxy: every call costs Google Maps quota.
  */
 const locationRateLimiter = buildRateLimiter('public-api', {
@@ -126,5 +140,6 @@ export {
   locationRateLimiter,
   orderCreateRateLimiter,
   otpRateLimiter,
+  passwordRateLimiter,
   publicApiRateLimiter,
 }
