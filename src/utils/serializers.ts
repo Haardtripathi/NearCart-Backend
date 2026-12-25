@@ -269,7 +269,8 @@ function mapOrder(order: OrderSource) {
     deliveryProofPhotoUrl: proofPhotos[0] ?? null,
     deliveryProofPhotoUrls: proofPhotos,
     driverName: order.driverName ?? null,
-    driverPhone: order.driverPhone ?? null,
+    // For the way to the door. Afterwards the number is the driver's own business.
+    driverPhone: order.deliveredAt || order.status === 'DELIVERED' ? null : (order.driverPhone ?? null),
     driverVehicleType: order.driverVehicleType ?? null,
     driverAssignedAt: order.driverAssignedAt ?? null,
     // Mirrors the locked business rule in `orders.service.ts`'s
