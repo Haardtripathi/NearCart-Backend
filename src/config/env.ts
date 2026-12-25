@@ -104,6 +104,8 @@ const env = {
     latestVersion: process.env.CUSTOMER_APP_LATEST_VERSION?.trim() ?? '',
     url: process.env.CUSTOMER_APP_URL?.trim() || 'https://play.google.com/store/apps/details?id=com.nearcart.customer',
   },
+  // Where people write to with questions; shown on the privacy and terms pages.
+  supportEmail: process.env.SUPPORT_EMAIL?.trim() || 'support@nearcart.app',
   // Orders a customer may leave untaken at the door in 30 days before they have to wait. 0 = no limit.
   customerNoShowLimit: Math.max(0, parseInteger(process.env.CUSTOMER_NO_SHOW_LIMIT, 3)),
   driverPhotoRetentionDays: Math.max(1, parseInteger(process.env.DRIVER_PHOTO_RETENTION_DAYS, 90)),

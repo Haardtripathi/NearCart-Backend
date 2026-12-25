@@ -1,6 +1,7 @@
 import { Router } from 'express'
 
 import env from '../config/env'
+import { legalPages } from '../services/legal-pages'
 import { appUpdate } from '../utils/app-version'
 
 import {
@@ -33,6 +34,12 @@ router.get('/public/trending', listTrendingProductsHandler)
 router.get('/public/notices', listNoticesHandler)
 router.get('/public/app-version', (request, response) => {
   response.json(appUpdate(String(request.query.version ?? ''), env.customerApp))
+})
+router.get('/public/privacy', (_request, response) => {
+  response.type('html').send(legalPages.privacy())
+})
+router.get('/public/terms', (_request, response) => {
+  response.type('html').send(legalPages.terms())
 })
 router.get('/public/shops', listPublicShopsHandler)
 router.get('/public/shops/:shopIdOrSlug', getPublicShopHandler)
