@@ -38,6 +38,16 @@ describe('notices', () => {
     later.mockRestore()
   })
 
+  it('shows a new one to the first who looks after half a minute', async () => {
+    again([])
+    expect(await seenAt({ lat: 23.03, lng: 72.56 })).toEqual([])
+    noticesMock.mockResolvedValue([notice()])
+    expect(await seenAt({ lat: 23.03, lng: 72.56 })).toEqual([])
+    const later = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 31_000)
+    expect(await seenAt({ lat: 23.03, lng: 72.56 })).toHaveLength(1)
+    later.mockRestore()
+  })
+
   it('stops new orders in the area until it ends', async () => {
     const [{ shopId }, { accessToken }] = [await createApprovedShop({ serviceRadiusKm: 50 }), await registerVerifiedCustomer()]
     const order = () => request(app).post('/api/orders').set('Authorization', `Bearer ${accessToken}`).send({

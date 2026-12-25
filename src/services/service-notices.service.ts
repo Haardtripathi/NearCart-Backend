@@ -9,8 +9,8 @@ import { listInventoryNotices, type InventoryNotice } from './inventory-client.s
  */
 
 const FRESH_MS = 30_000
-/** Older than this is worth waiting for; younger ones are renewed in the background. */
-const USABLE_MS = 5 * 60_000
+/** Nobody waits longer than this for a slow answer. */
+const LONGEST_WAIT_MS = 3_000
 
 interface Point {
   latitude: number | null | undefined
@@ -22,13 +22,13 @@ let readAt = 0
 let reading: Promise<void> | null = null
 
 async function runningNotices(): Promise<InventoryNotice[]> {
-  const age = Date.now() - readAt
-  if (age > FRESH_MS) {
+  if (Date.now() - readAt > FRESH_MS) {
     reading ??= listInventoryNotices()
       .then((items) => { known = items })
       .catch((error: unknown) => console.warn('[notices] Not read, using the last known ones', error instanceof Error ? error.message : error))
       .finally(() => { readAt = Date.now(); reading = null })
-    if (age > USABLE_MS) await reading
+    // Waited for: the first customer after a pause starts must not slip through.
+    await Promise.race([reading, new Promise((resolve) => setTimeout(resolve, LONGEST_WAIT_MS))])
   }
   return known.filter((notice) => new Date(notice.endsAt).getTime() > Date.now())
 }
