@@ -322,6 +322,7 @@ const PREPARE_MINUTES = 60
 /** Someone who took their time at checkout still gets the hour they chose. */
 const CHECKOUT_GRACE_MINUTES = 15
 const SLOT_DAYS = 2
+const ROUND_THE_CLOCK_MINUTES = 22 * 60
 const SLOT_SEARCH_DAYS = 14
 
 type SlotSource = ShopTodayStatusSource
@@ -333,8 +334,11 @@ function deliveryHours(shop: SlotSource): { open: number; close: number } {
   const open = parseTimeToMinutes(shop.openingTime)
   const close = parseTimeToMinutes(shop.closingTime)
   if (open == null || close == null) return { open: 9 * 60, close: 21 * 60 }
-  if (open === close) return { open: 6 * 60, close: 23 * 60 }
-  return { open, close: close < open ? 24 * 60 : close }
+  const end = close <= open ? 24 * 60 : close
+  // Open round the clock, however the shop typed it (12 AM to 12 AM, 12 AM to 11:59 PM): nobody
+  // plans a delivery for 3 AM.
+  if (open === close || end - open >= ROUND_THE_CLOCK_MINUTES) return { open: 6 * 60, close: 23 * 60 }
+  return { open, close: end }
 }
 
 /** The days from today on which the shop plans to open. */

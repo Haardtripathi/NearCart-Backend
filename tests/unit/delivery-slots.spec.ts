@@ -60,6 +60,7 @@ describe('the hours on offer', () => {
     const none = starts({ openingTime: null, closingTime: null, isOpenToday: false }, '2026-12-25T10:00')
     expect([none[0], none[10], none[11]]).toEqual(['26 10:00', '26 20:00', '27 10:00'])
     expect(starts({ openingTime: '00:00', closingTime: '00:00' }, '2026-12-25T10:00').at(-1)).toBe('26 22:00')
+    expect(starts({ openingTime: '00:00', closingTime: '23:59' }, '2026-12-25T23:50').slice(0, 1)).toEqual(['26 07:00'])
     expect(starts({ closingTime: '02:00' }, '2026-12-25T10:00').at(-1)).toBe('26 23:00')
   })
 
