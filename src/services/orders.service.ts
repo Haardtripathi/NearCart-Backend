@@ -33,6 +33,7 @@ import {
 } from './inventory-client.service'
 import type {
   InventoryPartialFulfilment,
+  InventoryRoadView,
   InventorySalesOrderStatusResponse,
   PushSalesOrderPayment,
 } from './inventory-client.service'
@@ -1369,6 +1370,7 @@ async function refreshOrderStatusFromInventory(
   deliveryEtaMinutes?: number | null
   noDriverCancelAt?: string | null
   notPackedCancelAt?: string | null
+  road?: InventoryRoadView | null
   addItems?: unknown
 }> {
   if (!order.inventorySalesOrderId || TERMINAL_ORDER_STATUSES.has(order.status)) {
@@ -1382,6 +1384,7 @@ async function refreshOrderStatusFromInventory(
       deliveryEtaMinutes: bridgeStatus.deliveryEtaMinutes ?? null,
       noDriverCancelAt: bridgeStatus.noDriverCancelAt ?? null,
       notPackedCancelAt: bridgeStatus.notPackedCancelAt ?? null,
+      road: bridgeStatus.road ?? null,
       addItems: bridgeStatus.addItems,
     }
   } catch (error) {
@@ -1666,9 +1669,10 @@ async function reconcileOrderWithInventory(
   deliveryEtaMinutes: number | null
   noDriverCancelAt: string | null
   notPackedCancelAt: string | null
+  road: InventoryRoadView | null
   addItems: unknown
 }> {
-  const { order: polledOrder, partialFulfilment, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null, addItems } = await refreshOrderStatusFromInventory(order)
+  const { order: polledOrder, partialFulfilment, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null, road = null, addItems } = await refreshOrderStatusFromInventory(order)
   let refreshedOrder = polledOrder
 
   if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
@@ -1682,7 +1686,7 @@ async function reconcileOrderWithInventory(
     }
   }
 
-  return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems }
+  return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, road, addItems }
 }
 
 /**
@@ -1735,7 +1739,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment: liveProposal, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, addItems } = await reconcileOrderWithInventory(order)
+  const { order: refreshedOrder, partialFulfilment: liveProposal, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, road, addItems } = await reconcileOrderWithInventory(order)
   let partialFulfilment = liveProposal
   if (!partialFulfilment && order.status === 'CANCELLED' && order.inventorySalesOrderId) {
     // Terminal orders skip status reconciliation, but a closed proposal explains the cancellation.
@@ -1783,6 +1787,8 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
     driverAcceptedAt,
     rejectionReason,
     sameTrip,
+    // One visit, one payment: the sum of all orders the driver brings.
+    road: road?.payByUpi && sameTrip?.cashToPay ? { ...road, payByUpi: { ...road.payByUpi, amount: sameTrip.cashToPay } } : road,
     tracking,
     loyaltyRedemption,
     partialFulfilment,
@@ -2012,6 +2018,11 @@ const INVENTORY_ORDER_EVENT_TYPES = [
   'PHOTO_PRICES_EXPIRED',
   // The driver couldn't hand the order over and is taking it back to the shop.
   'DELIVERY_FAILED',
+  // From the road, none with a status change: at the customer's door, running late, and the shop
+  // was closed when the driver came for the order.
+  'DRIVER_AT_DOOR',
+  'DRIVER_DELAYED',
+  'PICKUP_FAILED',
 ] as const
 
 type InventoryOrderEventType = (typeof INVENTORY_ORDER_EVENT_TYPES)[number]
@@ -2032,10 +2043,19 @@ interface InventoryOrderEventInput {
   deliveryProofPhotoUrl?: string | null
   deliveryProofPhotoUrls?: string[] | null
   deliveredAt?: string
+  /** DRIVER_AT_DOOR, DRIVER_DELAYED. */
+  road?: { driverName: string; amountToCollect?: number; minutes?: number; reason?: string } | null
   /** DRIVER_ACCEPTED: when the driver accepted (ISO). */
   driverAcceptedAt?: string | null
   /** REJECTED: the shop's reason. DELIVERY_FAILED: the driver's. Shown on the customer's order. */
   rejectionReason?: string | null
+}
+
+const DELAY_REASON_COPY: Record<string, string> = {
+  TRAFFIC: 'heavy traffic',
+  RAIN: 'rain',
+  VEHICLE: 'a vehicle problem',
+  SHOP: 'a long wait at a shop',
 }
 
 /** `{shop}` becomes the shop's name: a basket from several shops is several orders, and "your order
@@ -2105,6 +2125,12 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
   DELIVERY_FAILED: {
     title: "Your order couldn't be delivered",
     body: 'It is going back to {shop} and the order has been cancelled.',
+  },
+  DRIVER_AT_DOOR: { title: "Your order is at your door", body: 'Please come and take your order from {shop}.' },
+  DRIVER_DELAYED: { title: 'Your order is running late', body: 'Your order from {shop} will take a little longer.' },
+  PICKUP_FAILED: {
+    title: '{shop} was closed',
+    body: "Your delivery partner couldn't collect your order. We've told the shop. You can wait, or cancel for free.",
   },
 }
 
@@ -2233,7 +2259,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     // missed, so READY arrives first on the unassign) used to land here and only move the status
     // — the `else if` that clears the driver below never ran, leaving the customer looking at a
     // driver who had just declined their order.
-    if (input.eventType === 'DRIVER_UNASSIGNED') {
+    if (input.eventType === 'DRIVER_UNASSIGNED' || input.eventType === 'PICKUP_FAILED') {
       updateData.driverName = null
       updateData.driverPhone = null
       updateData.driverVehicleType = null
@@ -2259,7 +2285,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
         driverAssignedAt: new Date(),
       },
     })
-  } else if (input.eventType === 'DRIVER_UNASSIGNED') {
+  } else if (input.eventType === 'DRIVER_UNASSIGNED' || input.eventType === 'PICKUP_FAILED') {
     // Fired when a driver declines an order and no replacement is immediately found (see
     // NearCart-Inventory's declineDriverOrder). Before this branch existed, nothing ever told
     // NearCart about an unassignment — a customer would keep seeing the declining driver's stale
@@ -2345,6 +2371,13 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
       return
     }
     body = `${input.assignedDriver.fullName} is going to {shop} to collect your order.`
+  } else if (input.eventType === 'DRIVER_AT_DOOR') {
+    const { driverName, amountToCollect = 0 } = input.road ?? {}
+    copy = { title: driverName ? `${driverName} is at your door` : copy.title, body: copy.body }
+    if (amountToCollect > 0) body = `Please keep ₹${amountToCollect} ready and take your order from {shop}.`
+  } else if (input.eventType === 'DRIVER_DELAYED' && input.road?.minutes) {
+    const why = DELAY_REASON_COPY[input.road.reason ?? '']
+    body = `About ${input.road.minutes} minutes later${why ? ` because of ${why}` : ''}. ${input.road.driverName} is still bringing it.`
   } else if (input.eventType === 'REJECTED' && input.rejectionReason?.trim()) {
     body = `{shop} couldn't take your order: ${input.rejectionReason.trim()}`
   } else if (input.eventType === 'DELIVERY_FAILED' && input.rejectionReason?.trim()) {
@@ -2378,7 +2411,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   }
 
   await sendPushToCustomer(order.customerUserId, {
-    title: copy.title,
+    title: copy.title.replace('{shop}', () => order.shopName),
     body: body.replace('{shop}', () => order.shopName),
     data: { orderId: order.id, eventType: input.eventType },
     channelId: 'order_alert',

@@ -52,6 +52,11 @@ const orderEventSchema = z.object({
   partialFulfilment: z.unknown().optional(),
   // The shop's photo item prices, on PHOTO_ITEMS_PRICED. Same trusted channel as above.
   photoItems: z.unknown().optional(),
+  // DRIVER_AT_DOOR and DRIVER_DELAYED: what the driver reported.
+  road: z
+    .object({ driverName: z.string(), amountToCollect: z.number().optional(), minutes: z.number().optional(), reason: z.string().optional() })
+    .nullable()
+    .optional(),
   // CHAT_MESSAGE: which chat, and who wrote (null = the shop).
   chat: z.object({ room: z.string(), senderName: z.string().nullable() }).nullable().optional(),
   // CASE_UPDATE: the customer's report that was answered.

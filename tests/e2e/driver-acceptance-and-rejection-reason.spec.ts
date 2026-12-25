@@ -210,3 +210,38 @@ describe("an order the driver couldn't deliver", () => {
     expect(item.deliveredAt ?? null).toBeNull()
   })
 })
+
+describe('what the driver reports from the road', () => {
+  const lastPush = () => vi.mocked(sendPushToCustomer).mock.calls.at(-1)?.[1] as { title: string; body: string }
+
+  it('rings at the door with the cash to keep ready, says how late, and frees the customer when the shop was closed', async () => {
+    const { orderId, token } = await placeOrder()
+    const road = {
+      atDoorSince: new Date().toISOString(), delay: null, late: false, shopClosed: false,
+      payByUpi: { upiId: 'ravi@okaxis', payeeName: 'Ravi Kumar', amount: 140 },
+    }
+    vi.mocked(getInventorySalesOrderStatus).mockResolvedValue({ salesOrderId: 'so', orderNumber: 'SO-1', status: 'OUT_FOR_DELIVERY', assignedDriver: RAVI, road } as never)
+    const shopName = (await detail(orderId, token)).shopName as string
+    expect((await detail(orderId, token)).road).toEqual(road)
+
+    const event = (eventType: string, extra: object, status = 'OUT_FOR_DELIVERY') => sendEvent({ externalOrderId: orderId, status, eventType, ...extra }).expect(200)
+    await event('DRIVER_DELAYED', { road: { driverName: 'Ravi Kumar', minutes: 20, reason: 'RAIN' } })
+    expect(lastPush()).toMatchObject({ title: 'Your order is running late', body: 'About 20 minutes later because of rain. Ravi Kumar is still bringing it.' })
+    await event('DRIVER_AT_DOOR', { road: { driverName: 'Ravi Kumar', amountToCollect: 140 } })
+    expect(lastPush()).toMatchObject({ title: 'Ravi Kumar is at your door', body: `Please keep ₹140 ready and take your order from ${shopName}.` })
+    await event('DRIVER_AT_DOOR', { road: { driverName: 'Ravi Kumar', amountToCollect: 0 } })
+    expect(lastPush().body).toBe(`Please come and take your order from ${shopName}.`)
+  })
+
+  it('a closed shop takes the driver off the order and offers a free cancel', async () => {
+    const { orderId, token } = await placeOrder()
+    vi.mocked(getInventorySalesOrderStatus).mockResolvedValue({
+      salesOrderId: 'so', orderNumber: 'SO-1', status: 'READY', assignedDriver: null, noDriverCancelAt: new Date(Date.now() - 60_000).toISOString(),
+      road: { atDoorSince: null, delay: null, late: false, shopClosed: true, payByUpi: null },
+    } as never)
+    await sendEvent({ externalOrderId: orderId, status: 'READY', eventType: 'DRIVER_ASSIGNED', assignedDriver: RAVI }).expect(200)
+    await sendEvent({ externalOrderId: orderId, status: 'READY', eventType: 'PICKUP_FAILED' }).expect(200)
+    expect(lastPush().title).toMatch(/ was closed$/)
+    expect(await detail(orderId, token)).toMatchObject({ driverName: null, isCancellable: true, cancelReason: 'NO_DRIVER', road: { shopClosed: true } })
+  })
+})

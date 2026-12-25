@@ -509,6 +509,15 @@ interface PushSalesOrderResponse {
   status: string
 }
 
+/** Mirrors `roadView` in NearCart-Inventory's marketplace service. Times are ISO strings. */
+interface InventoryRoadView {
+  atDoorSince: string | null
+  delay: { reason: 'TRAFFIC' | 'RAIN' | 'VEHICLE' | 'SHOP' | 'OTHER'; minutes: number; at: string; until: string } | null
+  late: boolean
+  shopClosed: boolean
+  payByUpi: { upiId: string; payeeName: string; amount: number } | null
+}
+
 interface InventorySalesOrderStatusResponse {
   /** Estimated minutes remaining on the driver's current plan. */
   deliveryEtaMinutes?: number | null
@@ -516,6 +525,8 @@ interface InventorySalesOrderStatusResponse {
   noDriverCancelAt?: string | null
   /** When the customer may cancel because the shop confirmed but never packed it. */
   notPackedCancelAt?: string | null
+  /** What the driver reported from the road; null = nothing, absent = an older deployment. */
+  road?: InventoryRoadView | null
   salesOrderId: string
   orderNumber: string
   status: string
@@ -851,6 +862,7 @@ export type {
   InventoryPartialFulfilment,
   InventoryPartialFulfilmentReducedItem,
   InventoryPartialFulfilmentRemovedItem,
+  InventoryRoadView,
   InventorySalesOrderStatusResponse,
   PartialFulfilmentResponseResult,
   PushSalesOrderInput,
