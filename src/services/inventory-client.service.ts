@@ -927,7 +927,7 @@ async function listInventoryNotices(): Promise<InventoryNotice[]> {
 async function sendInventoryListingDecision(input: {
   organizationId: string
   branchId: string
-  decision: 'APPROVED' | 'REJECTED'
+  decision: 'APPROVED' | 'REJECTED' | 'DETAILS_APPROVED' | 'DETAILS_REJECTED'
 }): Promise<void> {
   await inventoryRequest<unknown>(`${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/listing-decision`, {
     method: 'POST',

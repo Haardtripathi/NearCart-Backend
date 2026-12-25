@@ -20,6 +20,8 @@ const internalShopListingSchema = z.object({
   latitude: z.number().min(-90).max(90),
   longitude: z.number().min(-180).max(180),
   logoImageUrl: z.string().trim().url().max(1000).nullish(),
+  fssaiNumber: optionalText(20),
+  gstin: optionalText(20),
 })
 
 type InternalShopListingInput = z.infer<typeof internalShopListingSchema>

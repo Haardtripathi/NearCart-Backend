@@ -1820,6 +1820,8 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
     loyaltyRedemption,
     partialFulfilment,
     takenOff,
+    // For the bill.
+    seller: { fssaiNumber: refreshedOrder.shop?.fssaiNumber ?? null, gstin: refreshedOrder.shop?.gstin ?? null },
     addItems: buildAddItemsView(refreshedOrder, addItems, partialFulfilment?.state === 'AWAITING_CUSTOMER'),
   }
 }

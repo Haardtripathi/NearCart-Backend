@@ -3,20 +3,28 @@
  * 2026-12-19). It starts PENDING: hidden from customers, waiting on the admin's approvals page.
  * Until this existed a new shop appeared nowhere on NearCart, not even to the admin.
  *
- * NearCart-Inventory calls this whenever the shop's Home screen finds no listing, or a waiting one
- * older than the branch details — so it must be safe to repeat, also at the same moment.
+ * NearCart-Inventory calls this whenever the shop's Home screen finds no listing, or one older than
+ * the shop's details — so it must be safe to repeat, also at the same moment.
  */
 import { randomUUID } from 'node:crypto'
 
+import { Prisma, type Shop } from '@prisma/client'
+
 import { sendMail } from '../config/mailer'
+import { bumpShopDirectoryGeneration } from '../lib/cache'
 import prisma from '../lib/prisma'
+import { haversineDistanceKm } from '../utils/geo'
+import { createHttpError } from '../utils/httpError'
 import { hashPassword } from '../utils/password'
+import { readPendingDetails, type PendingShopDetails } from '../utils/pending-shop-details'
 import type { InternalShopListingInput } from '../validation/internal.validation'
 import { mapShopTodayStatusItem } from './internal-shop-status.service'
 import { generateUniqueShopSlug } from './shop-owner.service'
 
 /** The owner signs in to the Partner app only; this account exists because a Shop needs one. */
 const PARTNER_OWNER_EMAIL_DOMAIN = 'partner.nearcart.local'
+/** Closer than this, the pin was only put in a better place. */
+const MOVED_KM = 0.5
 
 async function createOrFind<T>(find: () => Promise<T | null>, create: () => Promise<T>): Promise<T> {
   const existing = await find()
@@ -58,19 +66,36 @@ async function findOrCreateOwnerProfileId(input: InternalShopListingInput): Prom
 
 /** The shop waits, hidden from customers, until an admin looks at it: tell them it is there. */
 async function emailAdminsAboutWaitingShop(input: InternalShopListingInput): Promise<void> {
-  const admins = await prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { email: true } })
-  const lines = [
+  await emailAdmins(`New shop waiting: ${input.name}`, [
     `${input.name} (${input.category}) signed up and is waiting for your approval. Customers can't see it until then.`,
     `Owner: ${input.ownerName}, ${input.phone}`,
     `Address: ${[input.addressLine1, input.addressLine2, input.city, input.pincode].filter(Boolean).join(', ')}`,
     `On the map: https://www.google.com/maps?q=${input.latitude},${input.longitude}`,
     'Open Approvals in the NearCart admin pages to decide.',
-  ]
+  ])
+}
+
+async function emailAdminsAboutNewDetails(shop: Shop, { name, address }: PendingShopDetails): Promise<void> {
+  await emailAdmins(`${shop.name} changed its details`, [
+    `${shop.name} is on NearCart and wants to change this. Customers see the old details until you agree.`,
+    ...(name ? [`New name: ${name}`] : []),
+    ...(address
+      ? [
+          `New address: ${[address.addressLine1, address.addressLine2, address.city, address.pincode].filter(Boolean).join(', ')}`,
+          `On the map: https://www.google.com/maps?q=${address.latitude},${address.longitude}`,
+        ]
+      : []),
+    'Open Approvals in the NearCart admin pages to decide.',
+  ])
+}
+
+async function emailAdmins(subject: string, lines: string[]): Promise<void> {
+  const admins = await prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { email: true } })
   const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   for (const admin of admins) {
     await sendMail({
       to: admin.email,
-      subject: `New shop waiting: ${input.name}`,
+      subject,
       text: lines.join('\n\n'),
       html: lines.map((line) => `<p>${escape(line)}</p>`).join(''),
     })
@@ -78,18 +103,28 @@ async function emailAdminsAboutWaitingShop(input: InternalShopListingInput): Pro
 }
 
 async function saveInternalShopListing(input: InternalShopListingInput) {
-  const details = {
-    name: input.name,
-    category: input.category,
+  const contact = {
     phone: input.phone,
     email: input.email ?? null,
+    fssaiNumber: input.fssaiNumber || null,
+    gstin: input.gstin || null,
+  }
+  const address = {
     addressLine1: input.addressLine1,
     addressLine2: input.addressLine2 ?? null,
     city: input.city,
     pincode: input.pincode,
     latitude: input.latitude,
     longitude: input.longitude,
+  }
+  const listingSyncedAt = new Date()
+  const details = {
+    name: input.name,
+    category: input.category,
+    ...contact,
+    ...address,
     logoImageUrl: input.logoImageUrl ?? null,
+    listingSyncedAt,
   }
   const linked = {
     inventoryOrganizationId: input.organizationId,
@@ -125,15 +160,69 @@ async function saveInternalShopListing(input: InternalShopListingInput) {
     )
   }
 
-  // While it waits, the admin must see the shop's latest details. After the decision the listing
-  // is the admin's: a later edit in the Partner app must not change an approved shop by itself.
-  if (shop.approvalStatus === 'PENDING' && shop.inventoryBranchId === input.branchId) {
+  if (shop.inventoryBranchId !== input.branchId || shop.approvalStatus === 'REJECTED') {
+    return { item: mapShopTodayStatusItem(shop) }
+  }
+
+  // While it waits, the admin must see the shop's latest details.
+  if (shop.approvalStatus === 'PENDING') {
     return {
       item: mapShopTodayStatusItem(await prisma.shop.update({ where: { id: shop.id }, data: details })),
     }
   }
 
-  return { item: mapShopTodayStatusItem(shop) }
+  // Approved: a new phone number, photo or a better pin must reach customers. But the admin approved
+  // this shop at this place, so a new name or a real move waits for them.
+  const moved =
+    shop.latitude !== null &&
+    shop.longitude !== null &&
+    haversineDistanceKm(shop.latitude, shop.longitude, input.latitude, input.longitude) > MOVED_KM
+  const waiting: PendingShopDetails = {
+    ...(input.name === shop.name ? {} : { name: input.name }),
+    ...(moved ? { address } : {}),
+  }
+  const nothingWaits = Object.keys(waiting).length === 0
+  // The same request again keeps its answer: a refused name isn't asked about on every later edit.
+  const isKnown = !nothingWaits && isSameRequest(shop, waiting)
+  const updated = await prisma.shop.update({
+    where: { id: shop.id },
+    data: {
+      ...contact,
+      ...(moved ? {} : address),
+      ...(input.logoImageUrl ? { logoImageUrl: input.logoImageUrl } : {}),
+      ...(isKnown ? {} : { pendingDetails: nothingWaits ? Prisma.DbNull : { ...waiting } }),
+      listingSyncedAt,
+    },
+  })
+  bumpShopDirectoryGeneration()
+  if (!nothingWaits && !isKnown) {
+    void emailAdminsAboutNewDetails(shop, waiting).catch((error) =>
+      console.warn(`[shop-listing] Could not email the admins about the new details of shop ${shop.id}`, error),
+    )
+  }
+  return { item: mapShopTodayStatusItem(updated) }
 }
 
-export { saveInternalShopListing }
+function isSameRequest(shop: Shop, waiting: PendingShopDetails): boolean {
+  const known = shop.pendingDetails as PendingShopDetails | null
+  return JSON.stringify([known?.name, known?.address]) === JSON.stringify([waiting.name, waiting.address])
+}
+
+/** The admin's answer about a new name or a move. Null when nothing waits (any more). */
+async function decidePendingDetails(shopId: string, approve: boolean): Promise<Shop | null> {
+  const shop = await prisma.shop.findUnique({ where: { id: shopId } })
+  if (!shop) throw createHttpError(404, 'Shop not found')
+  const waiting = readPendingDetails(shop)
+  if (!waiting) return null
+
+  const updated = await prisma.shop.update({
+    where: { id: shopId },
+    data: approve
+      ? { ...(waiting.name ? { name: waiting.name } : {}), ...waiting.address, pendingDetails: Prisma.DbNull }
+      : { pendingDetails: { ...waiting, rejected: true } },
+  })
+  bumpShopDirectoryGeneration()
+  return updated
+}
+
+export { decidePendingDetails, saveInternalShopListing }

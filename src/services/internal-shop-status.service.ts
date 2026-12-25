@@ -14,6 +14,7 @@ import type { Prisma, Shop } from '@prisma/client'
 import prisma from '../lib/prisma'
 import { bumpShopDirectoryGeneration } from '../lib/cache'
 import { createHttpError } from '../utils/httpError'
+import { readPendingDetails } from '../utils/pending-shop-details'
 import {
   getShopClosedInfo,
   getShopHoursText,
@@ -76,6 +77,9 @@ function mapShopTodayStatusItem(shop: Shop) {
     pausedUntil: shop.pausedUntil && shop.pausedUntil > new Date() ? shop.pausedUntil : null,
     approvalStatus: shop.approvalStatus,
     updatedAt: shop.updatedAt,
+    listingSyncedAt: shop.listingSyncedAt,
+    // What customers don't see yet: 'name', 'address'.
+    detailsWaiting: Object.keys(readPendingDetails(shop) ?? {}),
   }
 }
 

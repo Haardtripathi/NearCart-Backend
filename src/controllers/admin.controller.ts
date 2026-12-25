@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from 'express'
 
 import {
+  decideShopDetails,
   listOrders,
   listInventoryOrganizations,
   listPendingShopApprovals,
@@ -58,6 +59,19 @@ async function updateShopApprovalHandler(
     )
 
     response.status(200).json(result)
+  } catch (error) {
+    next(error)
+  }
+}
+
+async function decideShopDetailsHandler(
+  request: Request,
+  response: Response,
+  next: NextFunction,
+): Promise<void> {
+  try {
+    const { approvalStatus } = updateShopApprovalSchema.parse(request.body)
+    response.status(200).json(await decideShopDetails(request.params.shopId as string, approvalStatus))
   } catch (error) {
     next(error)
   }
@@ -128,6 +142,7 @@ async function listOrdersHandler(
 }
 
 export {
+  decideShopDetailsHandler,
   listOrdersHandler,
   listInventoryOrganizationsHandler,
   listPendingShopApprovalsHandler,

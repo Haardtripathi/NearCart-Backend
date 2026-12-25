@@ -10,6 +10,7 @@ import env from '../../src/config/env'
 import prisma from '../../src/lib/prisma'
 import { updateShopApproval } from '../../src/services/admin.service'
 import * as inventory from '../../src/services/inventory-client.service'
+import { hashPassword } from '../../src/utils/password'
 
 // Far from every other spec's shops.
 const SPOT = { latitude: 12.2958, longitude: 76.6394 }
@@ -48,7 +49,7 @@ describe('listing a shop that signed up in the Partner app', () => {
     expect((await put(listing({ latitude: null }))).status).toBe(400)
   })
 
-  it('waits hidden, follows edits, then shows after approval and is left alone', async () => {
+  it('waits hidden, follows edits, then shows after approval under the approved name', async () => {
     const body = listing()
     const created = await put(body)
     expect(created.status).toBe(200)
@@ -67,10 +68,114 @@ describe('listing a shop that signed up in the Partner app', () => {
     expect(await nearbyIds()).toContain(shopId)
 
     const later = await put({ ...body, name: 'Something else' })
-    expect(later.body.item).toMatchObject({ shopId, name: 'Ramesh Kirana', approvalStatus: 'APPROVED' })
+    expect(later.body.item).toMatchObject({ shopId, name: 'Ramesh Kirana', approvalStatus: 'APPROVED', detailsWaiting: ['name'] })
     // A rejected shop stays rejected when the Partner app asks again.
     await updateShopApproval(shopId, 'REJECTED')
     expect((await put(body)).body.item.approvalStatus).toBe('REJECTED')
+  })
+
+  describe('once customers see the shop', () => {
+    const NEW_PLACE = { addressLine1: '9 Station Road', pincode: '570021', latitude: SPOT.latitude + 0.02, longitude: SPOT.longitude }
+
+    async function approvedShop() {
+      const body = listing()
+      const shopId = (await put(body)).body.item.shopId as string
+      await updateShopApproval(shopId, 'APPROVED')
+      return { body, shopId, read: () => prisma.shop.findUniqueOrThrow({ where: { id: shopId } }) }
+    }
+
+    async function adminToken() {
+      const email = `admin-${randomUUID()}@example.com`
+      await prisma.user.create({ data: { fullName: 'Admin', email, passwordHash: await hashPassword('NearCart@123'), role: 'ADMIN' } })
+      const login = await request(app).post('/api/auth/login').send({ email, password: 'NearCart@123' })
+      return login.body.accessToken as string
+    }
+
+    it('a new phone number, photo, licence or better pin shows at once, without asking anyone', async () => {
+      const mail = vi.spyOn(mailer, 'sendMail').mockResolvedValue(undefined as never)
+      const { body, shopId } = await approvedShop()
+      mail.mockClear()
+      const saved = await put({
+        ...body,
+        phone: '8888888888',
+        addressLine2: 'Near the temple',
+        latitude: SPOT.latitude + 0.001,
+        logoImageUrl: 'https://example.com/new.jpg',
+        fssaiNumber: '10012345678901',
+        gstin: '29ABCDE1234F1Z5',
+      })
+      expect(saved.body.item).toMatchObject({ detailsWaiting: [], listingSyncedAt: expect.any(String) })
+      expect((await request(app).get(`/api/public/shops/${shopId}`)).body.item).toMatchObject({
+        phone: '8888888888',
+        addressLine2: 'Near the temple',
+        logoImageUrl: 'https://example.com/new.jpg',
+        fssaiNumber: '10012345678901',
+        gstin: '29ABCDE1234F1Z5',
+      })
+      // The e-mail address may be the owner's private one.
+      expect((await request(app).get(`/api/public/shops/${shopId}`)).body.item).not.toHaveProperty('email')
+      // Taking the photo away in the Partner app doesn't leave customers with an empty card.
+      await put({ ...body, logoImageUrl: null, fssaiNumber: null })
+      expect((await request(app).get(`/api/public/shops/${shopId}`)).body.item).toMatchObject({
+        logoImageUrl: 'https://example.com/new.jpg',
+        fssaiNumber: null,
+      })
+      expect(mail).not.toHaveBeenCalled()
+    })
+
+    it('a new name and a move wait for the admin, who is told once', async () => {
+      const mail = vi.spyOn(mailer, 'sendMail').mockResolvedValue(undefined as never)
+      const told = vi.spyOn(inventory, 'sendInventoryListingDecision').mockResolvedValue(undefined)
+      const token = await adminToken()
+      const { body, shopId, read } = await approvedShop()
+      mail.mockClear()
+      told.mockClear()
+
+      const change = { ...body, ...NEW_PLACE, name: 'Ramesh Super Mart', phone: '8888888888' }
+      expect((await put(change)).body.item.detailsWaiting).toEqual(['name', 'address'])
+      await vi.waitFor(() => expect(mail).toHaveBeenCalled())
+      const mails = mail.mock.calls.length
+      await put({ ...change, phone: '7777777777' })
+      expect(mail).toHaveBeenCalledTimes(mails)
+      expect(await read()).toMatchObject({ name: 'Ramesh Kirana', addressLine1: '1 Market Road', latitude: SPOT.latitude, phone: '7777777777' })
+
+      const asAdmin = () => request(app).get('/api/admin/shop-owners/pending').set('Authorization', `Bearer ${token}`)
+      const mine = async () => ((await asAdmin()).body.changes as Array<{ shop: { id: string }; details: unknown }>).filter((row) => row.shop.id === shopId)
+      expect(await mine()).toMatchObject([{ details: { name: 'Ramesh Super Mart', address: { addressLine1: '9 Station Road' } } }])
+
+      const decide = (approvalStatus: string) =>
+        request(app).patch(`/api/admin/shops/${shopId}/details`).set('Authorization', `Bearer ${token}`).send({ approvalStatus })
+      expect((await decide('APPROVED')).status).toBe(200)
+      expect(await read()).toMatchObject({ name: 'Ramesh Super Mart', addressLine1: '9 Station Road', pincode: '570021', pendingDetails: null })
+      expect(told).toHaveBeenCalledWith(expect.objectContaining({ branchId: body.branchId, decision: 'DETAILS_APPROVED' }))
+      expect(await mine()).toEqual([])
+      expect((await decide('APPROVED')).status).toBe(409)
+      expect((await put(change)).body.item.detailsWaiting).toEqual([])
+    })
+
+    it('a refused name stays refused on later edits, another name is asked about again', async () => {
+      const mail = vi.spyOn(mailer, 'sendMail').mockResolvedValue(undefined as never)
+      vi.spyOn(inventory, 'sendInventoryListingDecision').mockResolvedValue(undefined)
+      const token = await adminToken()
+      const { body, shopId, read } = await approvedShop()
+      await put({ ...body, name: 'Best Shop 50% Off' })
+      await request(app).patch(`/api/admin/shops/${shopId}/details`).set('Authorization', `Bearer ${token}`).send({ approvalStatus: 'REJECTED' })
+      await vi.waitFor(() => expect(mail).toHaveBeenCalled())
+      mail.mockClear()
+
+      expect((await put({ ...body, name: 'Best Shop 50% Off', phone: '6666666666' })).body.item.detailsWaiting).toEqual([])
+      expect(mail).not.toHaveBeenCalled()
+      expect(await read()).toMatchObject({ name: 'Ramesh Kirana', phone: '6666666666' })
+      expect((await put({ ...body, name: 'Ramesh Mart' })).body.item.detailsWaiting).toEqual(['name'])
+      // Back to the approved name: nothing to decide.
+      expect((await put(body)).body.item.detailsWaiting).toEqual([])
+      expect((await read()).pendingDetails).toBeNull()
+    })
+
+    it('only an admin may decide', async () => {
+      const { shopId } = await approvedShop()
+      expect((await request(app).patch(`/api/admin/shops/${shopId}/details`).send({ approvalStatus: 'APPROVED' })).status).toBe(401)
+    })
   })
 
   it('lists one shop per branch and one owner per business, however many calls arrive at once', async () => {

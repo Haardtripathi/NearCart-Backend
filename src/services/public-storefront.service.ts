@@ -215,10 +215,11 @@ function mapPublicShopDetail(shop: Shop) {
   return {
     ...mapPublicShopSummary(shop),
     phone: shop.phone,
-    email: shop.email,
     addressLine1: shop.addressLine1,
     addressLine2: shop.addressLine2,
     pincode: shop.pincode,
+    fssaiNumber: shop.fssaiNumber,
+    gstin: shop.gstin,
     openingTime: shop.openingTime,
     closingTime: shop.closingTime,
     // The radius actually enforced (never below the default — see effectiveServiceRadiusKm).

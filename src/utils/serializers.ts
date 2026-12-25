@@ -162,6 +162,8 @@ function mapShop(shop: ShopSource) {
     todayStatus: getShopTodayStatus(shop),
     isActive: shop.isActive,
     approvalStatus: shop.approvalStatus,
+    fssaiNumber: shop.fssaiNumber,
+    gstin: shop.gstin,
     createdAt: shop.createdAt,
     updatedAt: shop.updatedAt,
   }

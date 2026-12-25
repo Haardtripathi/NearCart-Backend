@@ -162,6 +162,13 @@ model Shop {
   pausedUntil       DateTime?
   isActive       Boolean            @default(true)
   approvalStatus ShopApprovalStatus @default(PENDING)
+  // Typed in the Partner app; shown on the shop page and the bill.
+  fssaiNumber     String?
+  gstin           String?
+  // When the Partner app's details last arrived, and which of them wait for the admin
+  // (a new name, a move). See internal-shop-listing.service.ts.
+  listingSyncedAt DateTime?
+  pendingDetails  Json?
   createdAt      DateTime           @default(now())
   updatedAt      DateTime           @updatedAt
   memberships    ShopMembership[]

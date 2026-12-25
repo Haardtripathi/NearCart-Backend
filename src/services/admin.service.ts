@@ -1,7 +1,8 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 
 import prisma from '../lib/prisma'
 import { bumpShopDirectoryGeneration } from '../lib/cache'
+import { decidePendingDetails } from './internal-shop-listing.service'
 import { sendInventoryListingDecision } from './inventory-client.service'
 import { listInventoryMappingOptions } from './public-storefront.service'
 import { buildMeta } from '../utils/response'
@@ -12,6 +13,7 @@ import {
   mapShopOwnerProfile,
 } from '../utils/serializers'
 import { createHttpError } from '../utils/httpError'
+import { readPendingDetails } from '../utils/pending-shop-details'
 import { normalizeOptionalString } from '../utils/user'
 import type {
   UpdateShopApprovalInput,
@@ -119,7 +121,7 @@ async function listPendingShopApprovals(pagination?: PaginationQueryInput) {
   const { skip, take, page, limit } = resolveAdminPagination(pagination)
   const where: Prisma.ShopWhereInput = { approvalStatus: 'PENDING' }
 
-  const [shops, total] = await Promise.all([
+  const [shops, total, changed] = await Promise.all([
     prisma.shop.findMany({
       where,
       orderBy: {
@@ -130,6 +132,7 @@ async function listPendingShopApprovals(pagination?: PaginationQueryInput) {
       include: SHOP_OWNER_INCLUDE,
     }),
     prisma.shop.count({ where }),
+    prisma.shop.findMany({ where: { approvalStatus: 'APPROVED', pendingDetails: { not: Prisma.DbNull } }, orderBy: { listingSyncedAt: 'asc' }, take: 200 }),
   ])
 
   return {
@@ -140,8 +143,29 @@ async function listPendingShopApprovals(pagination?: PaginationQueryInput) {
         profile: mapShopOwnerProfile(shop.ownerProfile),
       },
     })),
+    // Shops customers already see, with a new name or address that waits for the admin.
+    changes: changed.flatMap((shop) => {
+      const details = readPendingDetails(shop)
+      return details ? [{ shop: mapShop(shop), details }] : []
+    }),
     meta: buildListMeta(total, shops.length, page, limit),
   }
+}
+
+/** The admin's answer about an approved shop's new name or address. */
+async function decideShopDetails(shopId: string, decision: UpdateShopApprovalInput['approvalStatus']) {
+  const shop = await decidePendingDetails(shopId, decision === 'APPROVED')
+  if (!shop) throw createHttpError(409, 'Nothing is waiting for this shop any more')
+
+  if (shop.inventoryOrganizationId && shop.inventoryBranchId) {
+    void sendInventoryListingDecision({
+      organizationId: shop.inventoryOrganizationId,
+      branchId: shop.inventoryBranchId,
+      decision: `DETAILS_${decision}`,
+    }).catch((error) => console.warn(`[admin] Could not tell shop ${shopId} about its new details`, error))
+  }
+
+  return { item: mapShop(shop), meta: buildMeta() }
 }
 
 async function updateShopApproval(
@@ -338,6 +362,7 @@ async function listOrders(pagination?: PaginationQueryInput) {
 }
 
 export {
+  decideShopDetails,
   listOrders,
   listInventoryOrganizations,
   listPendingShopApprovals,
