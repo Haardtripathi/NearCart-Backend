@@ -68,7 +68,7 @@ const TERMS: Section[] = [
     'You pay the driver at the door. Delivery times are estimates.',
     'Please be reachable at the address and phone number of the order. If nobody takes the order, the driver brings it back.',
     'Whoever often orders and then does not take the order cannot order for a while.',
-    'Medicines, tobacco and other goods with special rules are sold only as the law allows. The shop may ask for a prescription or proof of age.',
+    'Tobacco, alcohol and medicines that need a prescription are not sold through NearCart. Please buy them at the shop.',
   ]],
   ['If something is wrong', [
     'Report it in the app under "Get help" within 48 hours of the delivery, best with a photo. The shop answers first. If you do not agree, NearCart decides.',

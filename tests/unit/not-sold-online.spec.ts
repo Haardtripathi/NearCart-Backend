@@ -8,11 +8,11 @@ const order = (note?: string) =>
     paymentMethod: 'COD', items: [], photoItems: [{ note, quantity: 1, photos: ['https://res.cloudinary.com/x/a.jpg'] }],
   })
 
-describe('tobacco and alcohol asked for with a photo', () => {
+describe('tobacco, alcohol and prescription medicines asked for with a photo', () => {
   it('is refused with a sentence the customer understands', () => {
-    for (const note of ['Marlboro 1 packet', 'cold BEER', 'બીડી', 'शराब']) {
+    for (const note of ['Marlboro 1 packet', 'cold BEER', 'બીડી', 'शराब', 'Azithromycin 500']) {
       const result = order(note)
-      expect(result.error?.issues[0]?.message, note).toBe("Shops can't send tobacco or alcohol through NearCart. Please take it out of your photo items.")
+      expect(result.error?.issues[0]?.message, note).toBe("Shops can't send tobacco, alcohol or medicines that need a prescription through NearCart. Please take it out of your photo items.")
     }
   })
 

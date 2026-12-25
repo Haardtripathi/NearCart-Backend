@@ -13,8 +13,13 @@ const LOCAL: Array<['TOBACCO' | 'ALCOHOL', string[]]> = [
   ['ALCOHOL', ['દારૂ', 'બિયર', 'शराब', 'बीयर', 'दारू']],
 ]
 
-export function notSoldOnline(name: string): 'TOBACCO' | 'ALCOHOL' | null {
+const MEDICINE =
+  /\b(\w*(mycin|cillin|floxacin|cycline|zepam|zolam|sartan|statin)|azithral|augmentin|amoxyclav|cifran|cefixime|cefpodoxime|cephalexin|metronidazole|alprax|valium|ativan|zolpidem|codeine|corex|phensedyl|tramadol|ultracet|tapentadol|morphine|ketamine|pregabalin|gabapentin|sildenafil|viagra|tadalafil|cialis|mifepristone|misoprostol|mtp kit|unwanted[- ]kit|prednisolone|dexamethasone|betnovate|isotretinoin|metformin|glimepiride|amlodipine|ramipril|thyronorm|eltroxin|thyroxine|insulin)\b/i
+const MEDICINE_INNOCENT = /\b(pouch|bag|case|cooler|free)\b/i
+
+export function notSoldOnline(name: string): 'TOBACCO' | 'ALCOHOL' | 'MEDICINE' | null {
   if (TOBACCO.test(name) && !TOBACCO_INNOCENT.test(name)) return 'TOBACCO'
   if (ALCOHOL.test(name) && !ALCOHOL_INNOCENT.test(name)) return 'ALCOHOL'
+  if (MEDICINE.test(name) && !MEDICINE_INNOCENT.test(name)) return 'MEDICINE'
   return LOCAL.find(([, words]) => words.some((word) => name.includes(word)))?.[0] ?? null
 }
