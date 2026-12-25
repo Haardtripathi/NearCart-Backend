@@ -1,4 +1,4 @@
-import type { RequestHandler } from 'express'
+import type { Request, RequestHandler } from 'express'
 import rateLimit, { ipKeyGenerator, type Options } from 'express-rate-limit'
 import { RedisStore } from 'rate-limit-redis'
 
@@ -47,55 +47,61 @@ function buildRateLimiter(name: string, options: PartialOptions): RequestHandler
   })
 }
 
-/**
- * Strict limiter for register/login — the most brute-forceable endpoints.
- * 20 requests / 15 minutes per IP.
- */
-const authRateLimiter = buildRateLimiter('auth', {
-  windowMs: 15 * 60 * 1000,
-  max: 20,
-  message: {
-    success: false,
-    message: 'Too many attempts. Please try again in a few minutes.',
-  },
-})
+const networkAndEmail = (request: Request) =>
+  `${ipKeyGenerator(request.ip ?? '')}|${String(request.body?.email ?? '').trim().toLowerCase().slice(0, 200)}`
 
 /**
- * Limiter for order creation (checkout) — generous enough for real
- * customers placing multiple orders, tight enough to blunt scripted abuse.
- * 30 requests / 15 minutes per IP.
+ * Register, login and deleting an account. Many phones share one internet address (mobile networks,
+ * an office Wi-Fi) and must not use up each other's tries, so the tight limit counts per network AND
+ * address; the wide one stops somebody trying many addresses.
  */
+const authRateLimiter = [
+  buildRateLimiter('auth-network', {
+    windowMs: 15 * 60 * 1000,
+    max: 300,
+    message: {
+      success: false,
+      message: 'Too many attempts from this network. Please try again in a few minutes.',
+    },
+  }),
+  buildRateLimiter('auth', {
+    windowMs: 15 * 60 * 1000,
+    max: 20,
+    keyGenerator: (request) => request.auth?.userId ?? networkAndEmail(request),
+    message: {
+      success: false,
+      message: 'Too many attempts. Please try again in a few minutes.',
+    },
+  }),
+]
+
+/** Checkout: 30 orders in 15 minutes per customer (signed in by then). */
 const orderCreateRateLimiter = buildRateLimiter('order-create', {
   windowMs: 15 * 60 * 1000,
   max: 30,
+  keyGenerator: (request) => request.auth!.userId,
   message: {
     success: false,
-    message: 'Too many orders placed from this network. Please slow down.',
+    message: 'Too many orders in a short time. Please wait a few minutes.',
   },
 })
 
-/**
- * Limiter for OTP send/resend — separate from the general auth limiter
- * because the OTP service already enforces its own per-user cooldown; this
- * is a coarser per-IP backstop against email-bombing an address.
- */
+/** Sending and checking email codes, per customer. The codes have their own cooldown as well. */
 const otpRateLimiter = buildRateLimiter('otp', {
   windowMs: 15 * 60 * 1000,
   max: 10,
+  keyGenerator: (request) => request.auth!.userId,
   message: {
     success: false,
     message: 'Too many verification code requests. Please try again later.',
   },
 })
 
-/**
- * "Forgot password?": counted per network AND address, because many phones share one internet
- * address and must not use up each other's tries. The codes have their own cooldown and daily limit.
- */
+/** "Forgot password?", also counted per network and address. */
 const passwordRateLimiter = buildRateLimiter('password', {
   windowMs: 15 * 60 * 1000,
   max: 15,
-  keyGenerator: (request) => `${ipKeyGenerator(request.ip ?? '')}|${String(request.body?.email ?? '').trim().toLowerCase().slice(0, 200)}`,
+  keyGenerator: networkAndEmail,
   message: {
     success: false,
     message: 'Too many tries. Please wait a few minutes and try again.',

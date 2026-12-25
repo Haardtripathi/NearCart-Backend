@@ -97,6 +97,13 @@ const env = {
   // path, which is what actually makes a long-lived session usable on mobile (web already had a
   // working rotating-refresh-cookie flow at 30 days; the low number was never the constraint).
   refreshTokenTtlDays: parseInteger(process.env.AUTH_REFRESH_TTL_DAYS, 90),
+  // Customer apps older than the first are asked to update before they go on; older than the second
+  // see a hint. Empty = nothing.
+  customerApp: {
+    minVersion: process.env.CUSTOMER_APP_MIN_VERSION?.trim() ?? '',
+    latestVersion: process.env.CUSTOMER_APP_LATEST_VERSION?.trim() ?? '',
+    url: process.env.CUSTOMER_APP_URL?.trim() || 'https://play.google.com/store/apps/details?id=com.nearcart.customer',
+  },
   // Orders a customer may leave untaken at the door in 30 days before they have to wait. 0 = no limit.
   customerNoShowLimit: Math.max(0, parseInteger(process.env.CUSTOMER_NO_SHOW_LIMIT, 3)),
   driverPhotoRetentionDays: Math.max(1, parseInteger(process.env.DRIVER_PHOTO_RETENTION_DAYS, 90)),
