@@ -43,7 +43,7 @@ import { createHttpError } from '../utils/httpError'
 import { customerAccountKey, deliveryAddressLine } from '../utils/bridge-order'
 import { assertWithinServiceArea } from '../utils/geo'
 import { mapOrder } from '../utils/serializers'
-import { assertShopIsOpenToday, getShopTodayStatus } from '../utils/shop-availability'
+import { SHOP_HOURS_SELECT, assertDeliverySlot, assertShopIsOpenToday, deliveryWindowText, getShopTodayStatus, shopAnswersAt } from '../utils/shop-availability'
 import { normalizeOptionalString } from '../utils/user'
 import type { CheckoutPayloadInput } from '../validation/orders.validation'
 
@@ -550,6 +550,7 @@ async function createOrderLocked(
     // from the stored `deliveryFee` rather than re-deriving it).
     basketShopIds: payload.basketShopIds ?? null,
     deliverySpeed: payload.deliverySpeed ?? null,
+    deliverFrom: payload.deliverFrom ?? null,
   })
   const { shop } = checkoutSnapshot
 
@@ -562,7 +563,8 @@ async function createOrderLocked(
     placedAt,
   })
 
-  assertShopIsOpenToday(shop)
+  const slot = payload.deliverFrom ? assertDeliverySlot(shop, payload.deliverFrom, placedAt) : null
+  if (!slot) assertShopIsOpenToday(shop)
 
   // Photo items have no price yet, so the minimum can't be judged for an order that has them.
   if (
@@ -581,7 +583,7 @@ async function createOrderLocked(
   }
 
   assertWithinServiceArea(shop, effectiveLatitude, effectiveLongitude)
-  await assertOrdersNotPaused([shop, { latitude: effectiveLatitude, longitude: effectiveLongitude }])
+  await assertOrdersNotPaused([shop, { latitude: effectiveLatitude, longitude: effectiveLongitude }], slot?.from)
 
   // COUPONS DISABLED 2026-09-26 (owner): coupons are off — any code an (old) client still sends
   // is ignored, so no discount is applied and no redemption is recorded. Uncomment to bring back:
@@ -657,6 +659,8 @@ async function createOrderLocked(
         notes: normalizeOptionalString(payload.notes),
         ifMissing: payload.ifMissing === 'SEND_REST' ? 'SEND_REST' : null,
         paysWith: payload.paysWith ?? null,
+        deliverFrom: slot?.from ?? null,
+        deliverUntil: slot?.until ?? null,
         paymentMethod: payload.paymentMethod,
         subtotal: checkoutSnapshot.summary.subtotal,
         deliveryFee: checkoutSnapshot.summary.deliveryFee,
@@ -827,7 +831,7 @@ function buildInventoryPaymentPayload(
 
 async function syncOrderToInventoryBridge(
   createdOrder: OrderWithItems,
-  shop: Pick<Shop, 'inventoryOrganizationId' | 'inventoryBranchId'>,
+  shop: Pick<Shop, 'inventoryOrganizationId' | 'inventoryBranchId' | keyof typeof SHOP_HOURS_SELECT>,
 ): Promise<OrderWithItems> {
   if (!shop.inventoryOrganizationId || !shop.inventoryBranchId) {
     // Should not happen in practice — checkout requires a mapped shop (see
@@ -897,6 +901,12 @@ async function syncOrderToInventoryBridge(
         }),
         combinedDelivery: createdOrder.combinedDelivery,
         deliverySpeed: createdOrder.deliverySpeed,
+        ...(createdOrder.deliverFrom && createdOrder.deliverUntil && {
+          deliverFrom: createdOrder.deliverFrom.toISOString(),
+          deliverUntil: createdOrder.deliverUntil.toISOString(),
+          // Nobody at the shop sees it before then, so its time to answer starts there.
+          shopAnswersAt: shopAnswersAt(shop)?.toISOString(),
+        }),
       },
     })
 
@@ -1007,7 +1017,7 @@ async function reconcileFailedInventorySyncs(): Promise<{
     const canSend = shop && organizationId && branchId &&
       shop.inventoryOrganizationId === organizationId && shop.inventoryBranchId === branchId &&
       shop.isActive && shop.publicCatalogEnabled && shop.approvalStatus === 'APPROVED' &&
-      shop.deliveryEnabled && getShopTodayStatus(shop) === 'OPEN' &&
+      shop.deliveryEnabled && (order.deliverFrom || getShopTodayStatus(shop) === 'OPEN') &&
       Date.now() - order.placedAt.getTime() < CHECKOUT_HANDOFF_WINDOW_MS
 
     try {
@@ -2429,6 +2439,12 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     body =
       buildPartialProposedNotificationBody(order.shopName, totalItemCount, input.partialFulfilment) ??
       copy.body
+  }
+
+  if (order.deliverFrom && order.deliverUntil && order.deliverFrom > new Date()) {
+    const when = deliveryWindowText({ from: order.deliverFrom, until: order.deliverUntil })
+    if (input.eventType === 'CONFIRMED') body = `{shop} said yes. It comes ${when}.`
+    if (input.eventType === 'READY') body = `Your order from {shop} is packed. It comes ${when}.`
   }
 
   await sendPushToCustomer(order.customerUserId, {

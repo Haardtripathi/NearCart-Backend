@@ -316,6 +316,9 @@ model Order {
   notes                String?
   // "SEND_REST" = when something is missing the shop sends what it has without asking. Null = ask me.
   ifMissing            String?
+  // "Order for later": the hour the customer chose. Null = as soon as possible.
+  deliverFrom          DateTime?
+  deliverUntil         DateTime?
   // The notes the customer pays with (100, 500…), so the driver brings change. Null = has it exact.
   paysWith             Int?
   subtotal             Int

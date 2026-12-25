@@ -312,6 +312,105 @@ function assertShopIsOpenToday(shop: ShopOpenTodayAssertionSource): void {
   })
 }
 
+interface DeliverySlot {
+  from: Date
+  until: Date
+}
+
+/** A shop needs this long between seeing an order and the driver coming for it. */
+const PREPARE_MINUTES = 60
+/** Someone who took their time at checkout still gets the hour they chose. */
+const CHECKOUT_GRACE_MINUTES = 15
+const SLOT_DAYS = 2
+const SLOT_SEARCH_DAYS = 14
+
+type SlotSource = ShopTodayStatusSource
+
+const dayAt = (dayKey: string, minutes: number) => new Date(Date.parse(`${dayKey}T00:00:00+05:30`) + minutes * 60_000)
+
+/** The hours a day's deliveries can fall in, in minutes. What runs past midnight is left out. */
+function deliveryHours(shop: SlotSource): { open: number; close: number } {
+  const open = parseTimeToMinutes(shop.openingTime)
+  const close = parseTimeToMinutes(shop.closingTime)
+  if (open == null || close == null) return { open: 9 * 60, close: 21 * 60 }
+  if (open === close) return { open: 6 * 60, close: 23 * 60 }
+  return { open, close: close < open ? 24 * 60 : close }
+}
+
+/** The days from today on which the shop plans to open. */
+function openDays(shop: SlotSource, now: Date): string[] {
+  const days: string[] = []
+  let day = toShopBusinessDayKey(shop, now)
+  for (let i = 0; i < SLOT_SEARCH_DAYS; i += 1, day = nextDay(day)) {
+    const closed = i === 0 ? getShopTodayStatus(shop, now) === 'CLOSED' : plannedClosure(shop, day) !== null
+    if (!closed) days.push(day)
+  }
+  return days
+}
+
+/** When somebody at the shop next looks at orders: now, after the break, or at the next opening. */
+function shopAnswersAt(shop: SlotSource, now: Date = new Date()): Date | null {
+  if (getShopTodayStatus(shop, now) === 'OPEN') {
+    if (isShopOpenNow(shop, now) !== false) return now
+    if (isPaused(shop, now)) return shop.pausedUntil
+    const breakEnd = currentBreakEnd(shop, now)
+    if (breakEnd != null && isWithinHours(shop, now) !== false) {
+      const end = dayAt(toShopBusinessDayKey(shop, now), breakEnd)
+      return end > now ? end : new Date(end.getTime() + DAY_MS)
+    }
+  }
+  const { open } = deliveryHours(shop)
+  return openDays(shop, now).map((day) => dayAt(day, open)).find((opening) => opening > now) ?? null
+}
+
+/** The hours a customer can choose for later: what is left of today and the next open day. */
+function getDeliverySlots(shop: SlotSource, now: Date = new Date(), prepareMinutes = PREPARE_MINUTES): DeliverySlot[] {
+  const answersAt = shopAnswersAt(shop, now)
+  if (!answersAt) return []
+  const earliest = answersAt.getTime() + prepareMinutes * 60_000
+  const { open, close } = deliveryHours(shop)
+  const breakStart = parseTimeToMinutes(shop.breakStart)
+  const breakEnd = parseTimeToMinutes(shop.breakEnd)
+  const inBreak = (start: number) =>
+    breakStart != null && breakEnd != null && breakStart < breakEnd && start < breakEnd && start + 60 > breakStart
+
+  const slots: DeliverySlot[] = []
+  let days = 0
+  for (const day of openDays(shop, now)) {
+    const before = slots.length
+    for (let start = Math.ceil((open + PREPARE_MINUTES) / 60) * 60; start + 60 <= close; start += 60) {
+      const from = dayAt(day, start)
+      if (!inBreak(start) && from.getTime() >= earliest) slots.push({ from, until: dayAt(day, start + 60) })
+    }
+    if (slots.length > before) days += 1
+    if (days === SLOT_DAYS) break
+  }
+  return slots
+}
+
+/** The slot the customer chose, if the shop can still do it. */
+function assertDeliverySlot(shop: SlotSource & { name: string }, deliverFrom: string, now: Date = new Date()): DeliverySlot {
+  const wanted = Date.parse(deliverFrom)
+  const slot = getDeliverySlots(shop, now, PREPARE_MINUTES - CHECKOUT_GRACE_MINUTES).find(({ from }) => from.getTime() === wanted)
+  if (slot) return slot
+  throw createHttpError(409, `${shop.name} can't deliver at that time any more. Please choose another time.`, {
+    code: 'DELIVERY_TIME_GONE',
+    data: { deliverySlots: getDeliverySlots(shop, now) },
+  })
+}
+
+/** "today, 6–7 PM", "tomorrow, 11 AM–12 PM", "Mon 28 Dec, 8–9 AM". */
+function deliveryWindowText({ from, until }: DeliverySlot, now: Date = new Date()): string {
+  const dayKey = (date: Date) => date.toLocaleDateString('en-CA', { timeZone: SHOP_LOCAL_TIME_ZONE })
+  const day = dayKey(from)
+  const today = dayKey(now)
+  const name = day === today ? 'today' : day === nextDay(today) ? 'tomorrow' : dayText(day).replace(',', '')
+  const hour = (date: Date) => clockText(shopLocalMinutes(date)).replace(':00', '').split(' ') as [string, string]
+  const [start, startHalf] = hour(from)
+  const [end, endHalf] = hour(until)
+  return `${name}, ${start}${startHalf === endHalf ? '' : ` ${startHalf}`}–${end} ${endHalf}`
+}
+
 function assertShopOffersDelivery(shop: { deliveryEnabled: boolean; name: string }): void {
   if (!shop.deliveryEnabled) {
     throw createHttpError(409, `${shop.name} is pickup only. Remove its items to continue with delivery checkout.`, {
@@ -322,6 +421,10 @@ function assertShopOffersDelivery(shop: { deliveryEnabled: boolean; name: string
 
 export {
   SHOP_HOURS_SELECT,
+  assertDeliverySlot,
+  deliveryWindowText,
+  getDeliverySlots,
+  shopAnswersAt,
   assertShopIsOpenToday,
   assertShopOffersDelivery,
   getShopClosedInfo,
@@ -333,4 +436,4 @@ export {
   plannedClosure,
   toShopBusinessDayKey,
 }
-export type { ShopHoliday, ShopOpenTodayAssertionSource, ShopTodayStatus, ShopTodayStatusSource }
+export type { DeliverySlot, ShopHoliday, ShopOpenTodayAssertionSource, ShopTodayStatus, ShopTodayStatusSource }

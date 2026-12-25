@@ -486,6 +486,11 @@ interface PushSalesOrderInput {
     dispatchRecipientKey?: string
     combinedDelivery: boolean
     deliverySpeed: 'STANDARD' | 'SAVER'
+    /** "Order for later": the hour the customer chose. */
+    deliverFrom?: string
+    deliverUntil?: string
+    /** When somebody at the shop next looks at orders. */
+    shopAnswersAt?: string
   }
 }
 

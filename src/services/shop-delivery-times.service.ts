@@ -52,6 +52,7 @@ async function loadShopDeliveryTimes(shops: ShopLocation[]): Promise<Record<stri
         AND "status" = 'DELIVERED'
         AND "deliveredAt" IS NOT NULL
         AND "deliverySpeed" = 'STANDARD'
+        AND "deliverFrom" IS NULL
         AND "paymentMethod" <> 'PAY_ON_PICKUP'
         AND "placedAt" >= ${since}
     )

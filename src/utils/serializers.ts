@@ -244,6 +244,8 @@ function mapOrder(order: OrderSource) {
     notes: order.notes,
     ifMissing: order.ifMissing ?? 'ASK',
     paysWith: order.paysWith ?? null,
+    deliverFrom: order.deliverFrom ?? null,
+    deliverUntil: order.deliverUntil ?? null,
     subtotal: order.subtotal,
     deliveryFee: order.deliveryFee,
     deliverySpeed: order.deliverySpeed ?? 'STANDARD',
@@ -305,7 +307,7 @@ type OrderPreviewSource = Pick<
   | 'customerName'
   | 'placedAt'
   | 'deliveredAt'
-> & Partial<Pick<Order, 'inventorySyncStatus'>>
+> & Partial<Pick<Order, 'inventorySyncStatus' | 'deliverFrom' | 'deliverUntil'>>
 
 function mapOrderPreview(order: OrderPreviewSource) {
   return {
@@ -322,6 +324,8 @@ function mapOrderPreview(order: OrderPreviewSource) {
     customerName: order.customerName,
     placedAt: order.placedAt,
     deliveredAt: order.deliveredAt,
+    deliverFrom: order.deliverFrom ?? null,
+    deliverUntil: order.deliverUntil ?? null,
   }
 }
 

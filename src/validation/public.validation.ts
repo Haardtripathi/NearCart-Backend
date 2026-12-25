@@ -117,6 +117,8 @@ const cartValidationItemSchema = z.object({
   expectedMrp: z.number().min(0).nullable().optional(),
 })
 
+const deliverFromSchema = z.string().datetime({ offset: true }).nullable().optional()
+
 const publicCartValidationSchema = z.object({
   shopId: z.string().trim().min(1, 'Shop identifier is required').max(MAX_ID_LENGTH),
   items: z
@@ -141,6 +143,10 @@ const publicCartValidationSchema = z.object({
   basketShopIds: basketShopIdsSchema,
   // Saver delivery: price the preview with the Saver discount. Omitted = STANDARD.
   deliverySpeed: deliverySpeedSchema,
+  // This client can offer other hours: a closed shop is answered with `deliverySlots`, not refused.
+  forLater: z.boolean().optional(),
+  // The hour the customer chose. Omitted = as soon as possible.
+  deliverFrom: deliverFromSchema,
 })
 
 type DeliveryQuoteInput = z.infer<typeof deliveryQuoteSchema>
@@ -161,6 +167,7 @@ const placeQuerySchema = z.object({
 export {
   placeQuerySchema,
   basketShopIdsSchema,
+  deliverFromSchema,
   deliverySpeedSchema,
   cartValidationItemSchema,
   deliveryQuoteSchema,

@@ -52,9 +52,9 @@ async function noticesAt(point: Point) {
     .map(({ id, title, message, pausesOrders, endsAt }) => ({ id, title, message, pausesOrders, endsAt }))
 }
 
-/** No order while the shop or the door is inside a paused area. */
-async function assertOrdersNotPaused(places: Point[]): Promise<void> {
-  const pause = (await runningNotices()).find((notice) => notice.pausesOrders && places.some((place) => covers(notice, place)))
+/** No order while the shop or the door is inside a paused area, unless it is for a time after the pause. */
+async function assertOrdersNotPaused(places: Point[], deliverFrom: Date = new Date()): Promise<void> {
+  const pause = (await runningNotices()).find((notice) => notice.pausesOrders && new Date(notice.endsAt) > deliverFrom && places.some((place) => covers(notice, place)))
   if (!pause) return
   const until = new Date(pause.endsAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', weekday: 'short', hour: 'numeric', minute: '2-digit' })
   throw createHttpError(409, `${pause.title}: no new orders here until ${until}. ${pause.message}`, { code: 'ORDERS_PAUSED', until: pause.endsAt })

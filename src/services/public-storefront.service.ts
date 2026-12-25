@@ -29,8 +29,10 @@ import { resolveBasketDeliveryAllocation } from './delivery-pricing.service'
 import type { BasketAllocation } from './delivery-pricing.service'
 import {
   SHOP_HOURS_SELECT,
+  assertDeliverySlot,
   assertShopIsOpenToday,
   assertShopOffersDelivery,
+  getDeliverySlots,
   getShopClosedInfo,
   getShopHoursText,
   getShopTodayStatus,
@@ -197,6 +199,8 @@ function mapPublicShopSummary(shop: PublicShopSummaryRow) {
     // Why customers can't order right now and until when: "Break till 4:00 PM". Null while open.
     openNote: closed?.note ?? null,
     hoursText: getShopHoursText(shop),
+    // Closed now, but it can be ordered for later: the first hour it can deliver. Null while open.
+    laterFrom: shop.deliveryEnabled && (closed || todayStatus !== 'OPEN') ? (getDeliverySlots(shop)[0]?.from ?? null) : null,
     // On the list too (2026-09-25) so a card can say "Opens at 7:00 AM" instead of "Opening soon".
     openingTime: shop.openingTime,
     closingTime: shop.closingTime,
@@ -441,6 +445,8 @@ function computeSaverDiscount(deliveryFee: number): number {
   return Math.max(0, Math.min(wanted, deliveryFee - env.saverMinFee))
 }
 
+const WEATHER_HOLDS_MS = 2 * 60 * 60_000
+
 async function buildValidatedCartSnapshot(
   payload: PublicCartValidationInput,
 ) {
@@ -582,7 +588,9 @@ async function buildValidatedCartSnapshot(
   // `condition` (not a second call) is what `getWeatherFeeForCondition` derives the fee from.
   let weatherCondition = 'unknown'
 
-  if (shop.deliveryEnabled && shop.latitude != null && shop.longitude != null) {
+  // Rain now says nothing about an order for tomorrow.
+  const later = payload.deliverFrom != null && Date.parse(payload.deliverFrom) - Date.now() > WEATHER_HOLDS_MS
+  if (!later && shop.deliveryEnabled && shop.latitude != null && shop.longitude != null) {
     const weatherImpact = await getWeatherImpact(shop.latitude, shop.longitude)
     weatherCondition = weatherImpact.condition
   }
@@ -1501,7 +1509,8 @@ async function validatePublicCart(payload: PublicCartValidationInput) {
   const shop = await getMappedPublicShop(payload.shopId)
 
   assertShopOffersDelivery(shop)
-  assertShopIsOpenToday(shop)
+  if (payload.deliverFrom) assertDeliverySlot(shop, payload.deliverFrom)
+  else if (!payload.forLater) assertShopIsOpenToday(shop)
   assertWithinServiceArea(shop, payload.latitude ?? null, payload.longitude ?? null)
 
   const snapshot = await buildValidatedCartSnapshot(payload)
@@ -1509,6 +1518,7 @@ async function validatePublicCart(payload: PublicCartValidationInput) {
   return {
     item: {
       shop: mapPublicShopDetail(snapshot.shop),
+      deliverySlots: getDeliverySlots(snapshot.shop),
       validItems: snapshot.validItems,
       invalidItems: snapshot.invalidItems,
       outOfStockItems: snapshot.outOfStockItems,
@@ -1545,6 +1555,7 @@ async function getAuthoritativeCheckoutSnapshot(payload: {
   // server re-derives the clustering from these ids itself; see `resolveBasketDeliveryAllocation`.
   basketShopIds?: string[] | null
   deliverySpeed?: 'STANDARD' | 'SAVER' | null
+  deliverFrom?: string | null
 }) {
   const snapshot = await buildValidatedCartSnapshot({
     shopId: payload.shopId,
@@ -1553,6 +1564,7 @@ async function getAuthoritativeCheckoutSnapshot(payload: {
     longitude: payload.longitude,
     basketShopIds: payload.basketShopIds ?? undefined,
     deliverySpeed: payload.deliverySpeed ?? undefined,
+    deliverFrom: payload.deliverFrom ?? undefined,
     items: payload.items.map((item) => ({
       productId: item.productId,
       variantId: item.variantId ?? undefined,

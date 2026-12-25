@@ -1,7 +1,7 @@
 import { z } from 'zod'
 
 import { INDIAN_MOBILE_MESSAGE, normalizeIndianMobile } from '../utils/phone'
-import { basketShopIdsSchema, cartValidationItemSchema, deliverySpeedSchema } from './public.validation'
+import { basketShopIdsSchema, cartValidationItemSchema, deliverFromSchema, deliverySpeedSchema } from './public.validation'
 
 // Adversarial sweep bug fix: none of the free-text fields below had an upper bound — same
 // live-confirmed unbounded-length gap as customer.validation.ts/shop-owner.validation.ts/
@@ -58,6 +58,8 @@ const checkoutPayloadSchema = z.object({
   notes: z.string().trim().max(MAX_NOTES_LENGTH).optional().default(''),
   // When something is missing: ask me first (default), or send the rest without asking.
   ifMissing: z.enum(['ASK', 'SEND_REST']).optional(),
+  // "Order for later": the start of one of the shop's delivery hours. Left out = as soon as possible.
+  deliverFrom: deliverFromSchema,
   // The notes the customer pays with, so the driver brings change.
   paysWith: z.number().int().min(10).max(2000).nullable().optional(),
   // ONLINE PAYMENT DISABLED 2026-09-26 (owner): still parsed so old builds get a readable message

@@ -388,6 +388,8 @@ const ORDER_PREVIEW_SELECT = {
   customerName: true,
   placedAt: true,
   deliveredAt: true,
+  deliverFrom: true,
+  deliverUntil: true,
   inventorySalesOrderId: true,
   inventorySyncStatus: true,
 } satisfies Prisma.OrderSelect
