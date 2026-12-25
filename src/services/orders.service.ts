@@ -23,6 +23,7 @@ import {
   toBridgePhotoItems,
   type BridgePhotoItems,
 } from './photo-items.service'
+import { assertOrdersNotPaused } from './service-notices.service'
 import { sendPushToCustomer } from './push-notification.service'
 import {
   cancelSalesOrderInInventory,
@@ -580,6 +581,7 @@ async function createOrderLocked(
   }
 
   assertWithinServiceArea(shop, effectiveLatitude, effectiveLongitude)
+  await assertOrdersNotPaused([shop, { latitude: effectiveLatitude, longitude: effectiveLongitude }])
 
   // COUPONS DISABLED 2026-09-26 (owner): coupons are off — any code an (old) client still sends
   // is ignored, so no discount is applied and no redemption is recorded. Uncomment to bring back:

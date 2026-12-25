@@ -8,6 +8,7 @@ import {
   listPublicShopCategoriesHandler,
   listPublicShopsHandler,
   listShopReviewsHandler,
+  listNoticesHandler,
   listTrendingProductsHandler,
   searchPublicCatalogHandler,
   validatePublicCartHandler,
@@ -26,6 +27,7 @@ router.use('/public', publicApiRateLimiter)
 router.get('/public/categories', listPublicShopCategoriesHandler)
 router.get('/public/search', searchPublicCatalogHandler)
 router.get('/public/trending', listTrendingProductsHandler)
+router.get('/public/notices', listNoticesHandler)
 router.get('/public/shops', listPublicShopsHandler)
 router.get('/public/shops/:shopIdOrSlug', getPublicShopHandler)
 router.get('/public/shops/:shopIdOrSlug/catalog', listPublicShopCatalogHandler)

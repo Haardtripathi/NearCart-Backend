@@ -11,11 +11,13 @@ import {
   validatePublicCart,
 } from '../services/public-storefront.service'
 import { listShopReviews } from '../services/order-review.service'
+import { noticesAt } from '../services/service-notices.service'
 import { quoteBasketDelivery } from '../services/delivery-pricing.service'
 import {
   deliveryQuoteSchema,
   publicCartValidationSchema,
   publicSearchQuerySchema,
+  placeQuerySchema,
   publicTrendingQuerySchema,
   shopCatalogQuerySchema,
   shopGeoQuerySchema,
@@ -104,6 +106,16 @@ async function searchPublicCatalogHandler(
         timestamp: getTimestamp(),
       },
     })
+  } catch (error) {
+    next(error)
+  }
+}
+
+/** NearCart's own notices at a place: rain, a curfew, no orders for a while. */
+async function listNoticesHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const { lat, lng } = placeQuerySchema.parse(request.query)
+    response.status(200).json({ items: await noticesAt({ latitude: lat, longitude: lng }) })
   } catch (error) {
     next(error)
   }
@@ -301,6 +313,7 @@ export {
   listPublicShopCategoriesHandler,
   listPublicShopsHandler,
   listShopReviewsHandler,
+  listNoticesHandler,
   listTrendingProductsHandler,
   searchPublicCatalogHandler,
   validatePublicCartHandler,

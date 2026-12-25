@@ -153,7 +153,13 @@ type ShopListQueryInput = z.infer<typeof shopListQuerySchema>
 type PublicSearchQueryInput = z.infer<typeof publicSearchQuerySchema>
 type PublicTrendingQueryInput = z.infer<typeof publicTrendingQuerySchema>
 
+const placeQuerySchema = z.object({
+  lat: z.coerce.number().min(-90).max(90).optional(),
+  lng: z.coerce.number().min(-180).max(180).optional(),
+})
+
 export {
+  placeQuerySchema,
   basketShopIdsSchema,
   deliverySpeedSchema,
   cartValidationItemSchema,

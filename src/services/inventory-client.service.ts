@@ -853,6 +853,23 @@ async function sendInventoryShopOpenReminder(input: {
   )
 }
 
+interface InventoryNotice {
+  id: string
+  title: string
+  message: string
+  pausesOrders: boolean
+  endsAt: string
+  /** No radius = everywhere. */
+  latitude: number | null
+  longitude: number | null
+  radiusKm: number | null
+}
+
+/** NearCart's running notices for customers. */
+async function listInventoryNotices(): Promise<InventoryNotice[]> {
+  return (await inventoryRequest<{ items: InventoryNotice[] }>(`${MARKETPLACE_BRIDGE_PREFIX}/notices`)).items
+}
+
 /**
  * Tells the shop's back office what the admin decided about its listing, so the people who run the
  * shop hear it at once. As above, only ids and the answer are sent; the wording is fixed there.
@@ -881,6 +898,7 @@ export {
   getInventoryCatalogProduct,
   getInventorySalesOrderStatus,
   listInventoryCatalog,
+  listInventoryNotices,
   listInventoryMarketplaceOrganizations,
   pushSalesOrderToInventory,
   updateInventoryDeliveryDetails,
@@ -900,6 +918,7 @@ export type {
   InventoryCatalogProductResponse,
   InventoryCatalogResponse,
   InventoryMarketplaceOption,
+  InventoryNotice,
   InventoryPartialFulfilment,
   InventoryPartialFulfilmentReducedItem,
   InventoryPartialFulfilmentRemovedItem,

@@ -62,6 +62,7 @@ function createInventoryClientMock() {
 
     updateInventoryDeliveryDetails: vi.fn(async () => undefined),
     sendInventoryOrderFeedback: vi.fn(async () => undefined),
+    listInventoryNotices: vi.fn(async () => []),
 
     // "Add more items" — specs that use it override this.
     updateInventoryAddItems: vi.fn(async () => ({
