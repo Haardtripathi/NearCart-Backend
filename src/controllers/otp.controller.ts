@@ -1,13 +1,15 @@
 import type { NextFunction, Request, Response } from 'express'
 
 import {
+  finishEmailChange,
   requestEmailVerificationOtp,
   requestPasswordCode,
   resetPasswordWithCode,
+  startEmailChange,
   verifyEmailVerificationOtp,
 } from '../services/otp.service'
 import { buildMeta } from '../utils/response'
-import { forgotPasswordSchema, resetPasswordSchema, verifyOtpSchema } from '../validation/otp.validation'
+import { finishEmailChangeSchema, forgotPasswordSchema, resetPasswordSchema, startEmailChangeSchema, verifyOtpSchema } from '../validation/otp.validation'
 
 async function sendOtpHandler(
   request: Request,
@@ -80,4 +82,29 @@ async function resetPasswordHandler(request: Request, response: Response, next: 
   }
 }
 
-export { forgotPasswordHandler, resetPasswordHandler, sendOtpHandler, verifyOtpHandler }
+async function startEmailChangeHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const item = await startEmailChange(request.auth!.userId, startEmailChangeSchema.parse(request.body))
+    response.status(200).json({ item, meta: buildMeta() })
+  } catch (error) {
+    next(error)
+  }
+}
+
+async function finishEmailChangeHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const item = await finishEmailChange(request.auth!.userId, finishEmailChangeSchema.parse(request.body))
+    response.status(200).json({ item, meta: buildMeta() })
+  } catch (error) {
+    next(error)
+  }
+}
+
+export {
+  finishEmailChangeHandler,
+  forgotPasswordHandler,
+  resetPasswordHandler,
+  sendOtpHandler,
+  startEmailChangeHandler,
+  verifyOtpHandler,
+}

@@ -18,7 +18,16 @@ const resetPasswordSchema = verifyOtpSchema.extend({
   password: passwordSchema,
 })
 
+const startEmailChangeSchema = z.object({
+  email: z.string().trim().max(200).email('Email must be valid'),
+  password: z.string().min(1, 'Type your password').max(200),
+})
+
+const finishEmailChangeSchema = verifyOtpSchema.extend({
+  email: z.string().trim().max(200).email('Email must be valid'),
+})
+
 type VerifyOtpInput = z.infer<typeof verifyOtpSchema>
 
-export { forgotPasswordSchema, resetPasswordSchema, verifyOtpSchema }
+export { finishEmailChangeSchema, forgotPasswordSchema, resetPasswordSchema, startEmailChangeSchema, verifyOtpSchema }
 export type { VerifyOtpInput }

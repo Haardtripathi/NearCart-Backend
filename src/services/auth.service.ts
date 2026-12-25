@@ -171,10 +171,22 @@ async function createAuthenticatedSession(userId: string) {
   }
 }
 
+/**
+ * The email was typed wrong, no code came, and the person signs up again with the right one: the first
+ * try must not hold their phone number. An account that never confirmed its email can't have ordered.
+ */
+async function releasePhoneOfUnfinishedSignUp(phone: string, keepUserId?: string): Promise<void> {
+  await prisma.user.updateMany({
+    where: { phone: { in: accountPhoneVariants(phone) }, role: 'CUSTOMER', isVerified: false, customerOrders: { none: {} }, id: { not: keepUserId } },
+    data: { phone: null },
+  })
+}
+
 async function registerCustomer(payload: RegisterCustomerInput) {
   const email = normalizeEmail(payload.email)
   const phone = normalizeOptionalString(payload.phone)
 
+  if (phone) await releasePhoneOfUnfinishedSignUp(phone)
   await assertUserFieldAvailability({ email, phone })
 
   const passwordHash = await hashPassword(payload.password)
@@ -389,5 +401,6 @@ export {
   logout,
   refreshSession,
   registerCustomer,
+  releasePhoneOfUnfinishedSignUp,
   registerShopOwner,
 }

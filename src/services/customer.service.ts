@@ -10,6 +10,7 @@ import {
   mapOrderPreview,
   mapSafeUser,
 } from '../utils/serializers'
+import { releasePhoneOfUnfinishedSignUp } from './auth.service'
 import { createHttpError } from '../utils/httpError'
 import { normalizeOptionalString } from '../utils/user'
 import type {
@@ -149,6 +150,7 @@ async function updateCustomerProfile(
     : normalizeOptionalString(payload.phone)
 
   if (nextPhone) {
+    await releasePhoneOfUnfinishedSignUp(nextPhone, userId)
     const existingUser = await prisma.user.findFirst({
       where: {
         phone: { in: accountPhoneVariants(nextPhone) },

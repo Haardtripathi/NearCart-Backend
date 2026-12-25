@@ -5,14 +5,14 @@ import env from '../config/env'
 import prisma from '../lib/prisma'
 import { kvDel, kvGet, kvIncr, kvSet, kvTtlRemaining } from '../lib/kvStore'
 import { createHttpError } from '../utils/httpError'
-import { hashPassword } from '../utils/password'
+import { hashPassword, verifyPassword } from '../utils/password'
 import { normalizeEmail } from '../utils/user'
 import type { HttpError } from '../types/http'
 
-type OtpPurpose = 'email-verification' | 'password-reset'
+type OtpPurpose = 'email-verification' | 'password-reset' | 'email-change'
 
-/** Password codes one account can ask for in a day; each allows a few guesses. */
-const PASSWORD_CODES_PER_DAY = 10
+/** Codes of one kind one account can ask for in a day; each allows a few guesses. */
+const CODES_PER_DAY = 10
 
 const NO_CODE_MESSAGE = 'No active verification code found. Please request a new one.'
 
@@ -183,6 +183,61 @@ async function verifyEmailVerificationOtp(
   })
 }
 
+async function assertCodesLeftToday(purpose: OtpPurpose, userId: string): Promise<void> {
+  const today = Number(await kvGet(otpKey(purpose, 'today', userId))) || 0
+  if (today >= CODES_PER_DAY) {
+    throw createHttpError(429, "You've asked for too many codes today. Try again tomorrow, or contact support.")
+  }
+}
+
+const EMAIL_IN_USE = 'Another account uses this email. Use a different one.'
+
+/**
+ * A typing mistake at sign-up, or an address that is gone: without this the person could never order,
+ * nor get a new password. The account moves only after the code from the new address, so a second
+ * mistake locks nobody out. The code belongs to that address; the right one can follow at once.
+ */
+async function startEmailChange(userId: string, input: { email: string; password: string }): Promise<{ email: string }> {
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } })
+  // Not 401: the apps read that as "signed out".
+  if (!(await verifyPassword(input.password, user.passwordHash))) throw createHttpError(403, 'That password is not right.')
+  const email = normalizeEmail(input.email)
+  if (email === user.email && user.isVerified) throw createHttpError(400, 'This is your email already.')
+  if (await prisma.user.count({ where: { email, id: { not: userId } } })) throw createHttpError(409, EMAIL_IN_USE)
+
+  return withCleanErrors('send', async () => {
+    const subject = { id: `${userId}:${email}`, email }
+    if ((await kvTtlRemaining(otpKey('email-change', 'cooldown', subject.id))) > 0) return { email }
+    await assertCodesLeftToday('email-change', userId)
+    await issueCode('email-change', subject, (code, ttlMinutes) => ({
+      subject: `Your code for your new ${env.appName} email`,
+      text: `Your code is ${code}. It expires in ${ttlMinutes} minutes. Type it in the app, then your account uses this email.\n\nIf you did not ask for this, ignore this email.`,
+      html: `<p>Type this code in the app, then your account uses this email:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px;">${code}</p><p>It expires in ${ttlMinutes} minutes. If you did not ask for this, ignore this email.</p>`,
+    }))
+    await kvIncr(otpKey('email-change', 'today', userId), 24 * 60 * 60)
+    return { email }
+  })
+}
+
+async function finishEmailChange(userId: string, input: { email: string; code: string }): Promise<{ email: string }> {
+  const email = normalizeEmail(input.email)
+  return withCleanErrors('verify', async () => {
+    await useCode('email-change', `${userId}:${email}`, input.code)
+    const before = await prisma.user.findUniqueOrThrow({ where: { id: userId } })
+    // Somebody may have signed up with it in the meantime.
+    if (await prisma.user.count({ where: { email, id: { not: userId } } })) throw createHttpError(409, EMAIL_IN_USE)
+    await prisma.user.update({ where: { id: userId }, data: { email, isVerified: true } })
+    // If it was somebody else with the open phone, the old address hears about it.
+    if (before.isVerified && before.email !== email) {
+      const text = `Your ${env.appName} account now uses another email address. Was this not you? Contact support right away.`
+      void sendMail({ to: before.email, subject: `Your ${env.appName} email was changed`, text, html: `<p>${text}</p>` }).catch((error: unknown) => {
+        console.warn('[NearKart] Could not tell the old address about an email change:', error)
+      })
+    }
+    return { email }
+  })
+}
+
 /**
  * "Forgot password?": emails a code for a new password. The answer never says whether the address
  * has an account; asking again within the cooldown is answered the same way, and the code that
@@ -195,10 +250,7 @@ async function requestPasswordCode(emailInput: string): Promise<void> {
   return withCleanErrors('send', async () => {
     if ((await kvTtlRemaining(otpKey('password-reset', 'cooldown', user.id))) > 0) return
 
-    const today = Number(await kvGet(otpKey('password-reset', 'today', user.id))) || 0
-    if (today >= PASSWORD_CODES_PER_DAY) {
-      throw createHttpError(429, "You've asked for too many codes today. Try again tomorrow, or contact support.")
-    }
+    await assertCodesLeftToday('password-reset', user.id)
 
     await issueCode('password-reset', user, (code, ttlMinutes) => ({
       subject: `Your code for a new ${env.appName} password`,
@@ -229,4 +281,11 @@ async function resetPasswordWithCode(input: { email: string; code: string; passw
   })
 }
 
-export { requestEmailVerificationOtp, requestPasswordCode, resetPasswordWithCode, verifyEmailVerificationOtp }
+export {
+  finishEmailChange,
+  requestEmailVerificationOtp,
+  requestPasswordCode,
+  resetPasswordWithCode,
+  startEmailChange,
+  verifyEmailVerificationOtp,
+}
