@@ -42,6 +42,13 @@ const registerShopOwnerSchema = baseRegisterSchema.extend({
   gstNumber: optionalTrimmedString,
 })
 
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(200),
+  newPassword: passwordSchema,
+  // The phone this comes from: it goes on getting messages.
+  expoPushToken: z.string().max(200).optional(),
+})
+
 const loginSchema = z.object({
   email: z.string().trim().email('Email must be valid'),
   password: z.string().min(1, 'Password is required'),
@@ -49,9 +56,11 @@ const loginSchema = z.object({
 
 type RegisterCustomerInput = z.infer<typeof registerCustomerSchema>
 type RegisterShopOwnerInput = z.infer<typeof registerShopOwnerSchema>
+type ChangePasswordInput = z.infer<typeof changePasswordSchema>
 type LoginInput = z.infer<typeof loginSchema>
 
 export {
+  changePasswordSchema,
   loginSchema,
   passwordSchema,
   registerCustomerSchema,
@@ -59,6 +68,7 @@ export {
 }
 
 export type {
+  ChangePasswordInput,
   LoginInput,
   RegisterCustomerInput,
   RegisterShopOwnerInput,

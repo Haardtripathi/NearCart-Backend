@@ -4,6 +4,7 @@ import env from '../config/env'
 import { buildMeta } from '../utils/response'
 import {
   buildRefreshCookieOptions,
+  changePassword,
   getAuthenticatedUser,
   getRefreshTokenFromRequest,
   login,
@@ -13,6 +14,7 @@ import {
   registerShopOwner,
 } from '../services/auth.service'
 import {
+  changePasswordSchema,
   loginSchema,
   registerCustomerSchema,
   registerShopOwnerSchema,
@@ -97,6 +99,14 @@ async function loginHandler(
   }
 }
 
+async function changePasswordHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    sendSessionResponse(request, response, await changePassword(request.auth!.userId, changePasswordSchema.parse(request.body)))
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function logoutHandler(
   request: Request,
   response: Response,
@@ -151,6 +161,7 @@ async function refreshHandler(
 }
 
 export {
+  changePasswordHandler,
   loginHandler,
   logoutHandler,
   meHandler,

@@ -1,6 +1,7 @@
 import { Router } from 'express'
 
 import {
+  changePasswordHandler,
   loginHandler,
   logoutHandler,
   meHandler,
@@ -45,6 +46,7 @@ router.post('/otp/send', requireAuth, otpRateLimiter, sendOtpHandler)
 router.post('/otp/verify', requireAuth, otpRateLimiter, verifyOtpHandler)
 
 // Another email address for the same account; the code goes to the new one.
+router.post('/change-password', requireAuth, passwordRateLimiter, changePasswordHandler)
 router.post('/change-email', requireAuth, otpRateLimiter, startEmailChangeHandler)
 router.post('/change-email/confirm', requireAuth, otpRateLimiter, finishEmailChangeHandler)
 

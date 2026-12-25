@@ -17,6 +17,7 @@ import {
   normalizeOptionalString,
 } from '../utils/user'
 import type {
+  ChangePasswordInput,
   LoginInput,
   RegisterCustomerInput,
   RegisterShopOwnerInput,
@@ -262,6 +263,22 @@ async function login(payload: LoginInput) {
   return createAuthenticatedSession(user.id)
 }
 
+/** Every other phone is logged out and gets no more messages; this one goes on with a new login. */
+async function changePassword(userId: string, input: ChangePasswordInput) {
+  const user = await prisma.user.findUniqueOrThrow({ where: { id: userId }, select: { passwordHash: true } })
+  // Not 401: the app reads that as "signed out".
+  if (!(await verifyPassword(input.currentPassword, user.passwordHash))) {
+    throw createHttpError(403, 'Your password is wrong. Type the one you use now.')
+  }
+  const passwordHash = await hashPassword(input.newPassword)
+  await prisma.$transaction([
+    prisma.user.update({ where: { id: userId }, data: { passwordHash } }),
+    prisma.refreshToken.deleteMany({ where: { userId } }),
+    prisma.deviceToken.deleteMany({ where: { ownerId: userId, ...(input.expoPushToken ? { expoPushToken: { not: input.expoPushToken } } : {}) } }),
+  ])
+  return createAuthenticatedSession(userId)
+}
+
 async function logout(refreshTokenValue: string | null): Promise<void> {
   if (!refreshTokenValue) {
     return
@@ -394,6 +411,7 @@ async function refreshSession(refreshTokenValue: string | null) {
 }
 
 export {
+  changePassword,
   buildRefreshCookieOptions,
   getAuthenticatedUser,
   getRefreshTokenFromRequest,

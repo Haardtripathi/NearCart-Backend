@@ -277,6 +277,7 @@ async function resetPasswordWithCode(input: { email: string; code: string; passw
     await prisma.$transaction([
       prisma.user.update({ where: { id: user.id }, data: { passwordHash, isVerified: true } }),
       prisma.refreshToken.deleteMany({ where: { userId: user.id } }),
+      prisma.deviceToken.deleteMany({ where: { ownerId: user.id } }),
     ])
   })
 }
