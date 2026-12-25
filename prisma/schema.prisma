@@ -314,6 +314,10 @@ model Order {
   latitude             Float?
   longitude            Float?
   notes                String?
+  // "SEND_REST" = when something is missing the shop sends what it has without asking. Null = ask me.
+  ifMissing            String?
+  // The notes the customer pays with (100, 500…), so the driver brings change. Null = has it exact.
+  paysWith             Int?
   subtotal             Int
   deliveryFee          Int           @default(0)
   // Delivery batching (2026-09-26). `checkoutGroupId` ties one checkout's per-shop orders together;

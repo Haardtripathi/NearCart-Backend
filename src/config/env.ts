@@ -97,6 +97,8 @@ const env = {
   // path, which is what actually makes a long-lived session usable on mobile (web already had a
   // working rotating-refresh-cookie flow at 30 days; the low number was never the constraint).
   refreshTokenTtlDays: parseInteger(process.env.AUTH_REFRESH_TTL_DAYS, 90),
+  // Orders a customer may leave untaken at the door in 30 days before they have to wait. 0 = no limit.
+  customerNoShowLimit: Math.max(0, parseInteger(process.env.CUSTOMER_NO_SHOW_LIMIT, 3)),
   driverPhotoRetentionDays: Math.max(1, parseInteger(process.env.DRIVER_PHOTO_RETENTION_DAYS, 90)),
   issuePhotoRetentionDays: Math.max(1, parseInteger(process.env.ISSUE_PHOTO_RETENTION_DAYS, 90)),
   helpDraftRetentionDays: Math.max(1, parseInteger(process.env.HELP_DRAFT_RETENTION_DAYS, 30)),

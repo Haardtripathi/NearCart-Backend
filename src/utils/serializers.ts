@@ -238,6 +238,8 @@ function mapOrder(order: OrderSource) {
     latitude: order.latitude,
     longitude: order.longitude,
     notes: order.notes,
+    ifMissing: order.ifMissing ?? 'ASK',
+    paysWith: order.paysWith ?? null,
     subtotal: order.subtotal,
     deliveryFee: order.deliveryFee,
     deliverySpeed: order.deliverySpeed ?? 'STANDARD',

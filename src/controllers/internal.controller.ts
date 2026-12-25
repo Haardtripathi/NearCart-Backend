@@ -45,6 +45,8 @@ const orderEventSchema = z.object({
   // DRIVER_ACCEPTED: when the driver accepted (ISO). REJECTED: the reason the shop gave.
   driverAcceptedAt: z.string().trim().min(1).nullable().optional(),
   rejectionReason: z.string().trim().max(1000).nullable().optional(),
+  // DELIVERY_FAILED: the driver's reason as a code (CUSTOMER_UNREACHABLE…).
+  failureCode: z.string().trim().max(60).optional(),
   // The shop's partial-fulfilment proposal, sent on every PARTIAL_* event. Passed through
   // unvalidated on purpose — this is a trusted, shared-secret-authenticated service-to-service
   // call, and the one consumer (`applyInventoryOrderEvent`, for the push body) treats every

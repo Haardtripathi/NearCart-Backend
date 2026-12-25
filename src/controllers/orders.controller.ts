@@ -11,11 +11,13 @@ import {
   respondToPartialFulfilment,
   respondToPhotoItems,
 } from '../services/orders.service'
+import { updateOrderDeliveryDetails } from '../services/delivery-details.service'
 import { createOrderReview } from '../services/order-review.service'
 import { addOrderItems, cancelAddItems, startAddItems } from '../services/order-add-items.service'
 import {
   addItemsSchema,
   checkoutPayloadSchema,
+  deliveryDetailsSchema,
   photoItemsResponseSchema,
   partialFulfilmentResponseSchema,
 } from '../validation/orders.validation'
@@ -191,10 +193,19 @@ async function addItemsHandler(request: Request, response: Response) {
   response.status(200).json({ item, meta: buildMeta() })
 }
 
+async function updateDeliveryDetailsHandler(request: Request, response: Response) {
+  const input = deliveryDetailsSchema.parse(request.body)
+  const orderId = request.params.orderId as string
+  await updateOrderDeliveryDetails(orderId, request.auth!.userId, input)
+  const item = await getOrderById(orderId, { userId: request.auth!.userId, role: request.auth!.role })
+  response.status(200).json({ item, meta: buildMeta() })
+}
+
 export {
   addItemsHandler,
   cancelAddItemsHandler,
   startAddItemsHandler,
+  updateDeliveryDetailsHandler,
   cancelOrderHandler,
   createOrderHandler,
   createOrderReviewHandler,

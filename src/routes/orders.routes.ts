@@ -11,6 +11,7 @@ import {
   respondToPartialFulfilmentHandler,
   respondToPhotoItemsHandler,
   startAddItemsHandler,
+  updateDeliveryDetailsHandler,
 } from '../controllers/orders.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
 import { orderCreateRateLimiter } from '../middleware/rateLimit'
@@ -32,6 +33,8 @@ router.get('/orders/:orderId', requireAuth, getOrderByIdHandler)
 // PENDING_CONFIRMATION-only business rule is what actually limits this to
 // realistically being used by the customer before a shop has acted.
 router.post('/orders/:orderId/cancel', requireAuth, cancelOrderHandler)
+// A wrong flat, landmark, phone or note, corrected while the order runs.
+router.patch('/orders/:orderId/delivery-details', requireAuth, requireRole('CUSTOMER'), updateDeliveryDetailsHandler)
 router.post('/orders/:orderId/photo-items/respond', requireAuth, respondToPhotoItemsHandler)
 // "Add more items" right after checkout: hold the shop, add them (or never mind).
 router.post('/orders/:orderId/add-items/start', requireAuth, requireRole('CUSTOMER'), startAddItemsHandler)

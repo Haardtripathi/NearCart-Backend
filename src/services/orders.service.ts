@@ -5,6 +5,7 @@ import type { Order, OrderStatus, Shop, UserRole } from '@prisma/client'
 import prisma from '../lib/prisma'
 import { kvDel, kvSetNx } from '../lib/kvStore'
 import { writeAuditLog } from './audit.service'
+import { assertCustomerTakesOrders, REJECTION_REASON_AUDIT_ACTION } from './customer-no-show.service'
 import { resolveCouponForCheckout, recordCouponRedemption } from './coupon.service'
 import { getDeliveryEtaMinutes } from './delivery-eta.service'
 import {
@@ -38,6 +39,7 @@ import type {
   PushSalesOrderPayment,
 } from './inventory-client.service'
 import { createHttpError } from '../utils/httpError'
+import { customerAccountKey, deliveryAddressLine } from '../utils/bridge-order'
 import { assertWithinServiceArea } from '../utils/geo'
 import { mapOrder } from '../utils/serializers'
 import { assertShopIsOpenToday, getShopTodayStatus } from '../utils/shop-availability'
@@ -506,6 +508,7 @@ async function createOrderLocked(
   checkoutRequestId: string | null,
 ) {
   await assertCustomerIsVerified(options.customerUserId)
+  await assertCustomerTakesOrders(options.customerUserId)
 
   const placedAt = new Date()
   const customerAddress = await resolveCustomerAddress(
@@ -650,6 +653,8 @@ async function createOrderLocked(
         latitude: effectiveLatitude,
         longitude: effectiveLongitude,
         notes: normalizeOptionalString(payload.notes),
+        ifMissing: payload.ifMissing === 'SEND_REST' ? 'SEND_REST' : null,
+        paysWith: payload.paysWith ?? null,
         paymentMethod: payload.paymentMethod,
         subtotal: checkoutSnapshot.summary.subtotal,
         deliveryFee: checkoutSnapshot.summary.deliveryFee,
@@ -741,11 +746,17 @@ async function createOrderLocked(
   return checkoutResult(orderWithSyncState)
 }
 
+/** What NearCart-Inventory answers for a customer the shop has blocked. */
+const SHOP_BLOCKED_CUSTOMER = "doesn't take orders from this customer"
+
 async function checkoutResult(order: OrderWithItems) {
   if (order.status === 'CANCELLED') {
     throw createHttpError(
       409,
-      `${order.shopName} couldn't accept this order. Please review your cart and try again.`,
+      // The shop took this customer off its list: trying again won't help, another shop will.
+      order.inventorySyncError?.includes(SHOP_BLOCKED_CUSTOMER)
+        ? `${order.shopName} can't take orders from you. Please order from another shop.`
+        : `${order.shopName} couldn't accept this order. Please review your cart and try again.`,
       { code: 'SHOP_REFUSED_ORDER', orderId: order.id },
     )
   }
@@ -850,17 +861,14 @@ async function syncOrderToInventoryBridge(
       customer: {
         name: createdOrder.customerName,
         phone: createdOrder.customerPhone,
-        addressLine: [
-          createdOrder.deliveryAddressLine1,
-          createdOrder.deliveryAddressLine2,
-          createdOrder.area,
-          createdOrder.city,
-          createdOrder.pincode,
-          createdOrder.landmark && `Landmark: ${createdOrder.landmark}`,
-        ].filter(Boolean).join(', '),
+        addressLine: deliveryAddressLine(createdOrder),
         latitude: createdOrder.latitude,
         longitude: createdOrder.longitude,
+        ...(createdOrder.customerUserId && { key: customerAccountKey(createdOrder.customerUserId) }),
       },
+      wishes: createdOrder.ifMissing || createdOrder.paysWith
+        ? { ifMissing: createdOrder.ifMissing === 'SEND_REST' ? 'SEND_REST' : 'ASK', paysWith: createdOrder.paysWith }
+        : undefined,
       items: createdOrder.items.filter((item) => !item.photoUrls).map((item) => ({
         inventoryProductId: item.inventoryProductId ?? item.storeProductId,
         inventoryVariantId: item.inventoryVariantId ?? null,
@@ -1262,7 +1270,6 @@ function isForwardOrderStatusTransition(current: OrderStatus, next: OrderStatus)
  * adding one needs hand-applied DDL on the live Turso DB, so both are kept as AuditLog rows on the
  * order (indexed by entityType+entityId) — the same storage trick shop-open-reminder uses. */
 const DRIVER_ACCEPTED_AUDIT_ACTION = 'ORDER_DRIVER_ACCEPTED'
-const REJECTION_REASON_AUDIT_ACTION = 'ORDER_REJECTION_REASON'
 
 function parseAuditJson(value: string | null): Record<string, unknown> | null {
   if (!value) {
@@ -1326,14 +1333,14 @@ async function findDriverAcceptedAt(
   return null
 }
 
-async function recordRejectionReason(orderId: string, reason: string): Promise<void> {
+async function recordRejectionReason(orderId: string, reason: string, failureCode?: string): Promise<void> {
   await writeAuditLog({
     actorId: null,
     actorType: 'INVENTORY',
     action: REJECTION_REASON_AUDIT_ACTION,
     entityType: 'Order',
     entityId: orderId,
-    after: { reason: reason.trim().slice(0, 1000) },
+    after: { reason: reason.trim().slice(0, 1000), ...(failureCode && { failureCode }) },
   })
 }
 
@@ -2049,6 +2056,8 @@ interface InventoryOrderEventInput {
   driverAcceptedAt?: string | null
   /** REJECTED: the shop's reason. DELIVERY_FAILED: the driver's. Shown on the customer's order. */
   rejectionReason?: string | null
+  /** DELIVERY_FAILED: the driver's reason as a code. */
+  failureCode?: string
 }
 
 const DELAY_REASON_COPY: Record<string, string> = {
@@ -2188,6 +2197,10 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   // AUTO_CANCELLED/DELIVERED call already landed. Once terminal, nothing coming through this
   // webhook should move the order (or notify the customer about it) again.
   if (TERMINAL_ORDER_STATUSES.has(order.status)) {
+    if (order.status === 'CANCELLED' && input.eventType === 'DELIVERY_FAILED' && input.rejectionReason && input.failureCode) {
+      // The poll knows the reason, but not whose fault it was (see customer-no-show.service).
+      await recordRejectionReason(order.id, input.rejectionReason, input.failureCode)
+    }
     // A status poll can finish the order before the webhook carrying its proof arrives.
     // Fill missing evidence without replaying payment, rewards, or notifications.
     if (order.status === 'DELIVERED' && input.status === 'DELIVERED' && input.eventType === 'DELIVERED') {
@@ -2331,7 +2344,7 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   }
 
   if ((input.eventType === 'REJECTED' || input.eventType === 'DELIVERY_FAILED') && input.rejectionReason?.trim()) {
-    await recordRejectionReason(order.id, input.rejectionReason)
+    await recordRejectionReason(order.id, input.rejectionReason, input.failureCode)
   }
 
   if (input.eventType === 'DRIVER_ACCEPTED') {
@@ -2398,6 +2411,12 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
       }
     }
     body = copy.body
+  } else if (input.eventType === 'PARTIAL_PROPOSED' && (await acceptInAdvance(order, input.partialFulfilment))) {
+    copy = {
+      title: `${order.shopName} sends the rest`,
+      body: buildSendRestBody(input.partialFulfilment as InventoryPartialFulfilment),
+    }
+    body = copy.body
   } else if (input.eventType === 'PARTIAL_PROPOSED') {
     // Item count is only needed for this one event type, so it is fetched here rather than
     // widening the order read at the top of this function for every event.
@@ -2418,6 +2437,41 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
   })
 }
 
+
+/**
+ * "If something is missing, send the rest": the customer said yes at checkout, so nobody waits for
+ * an answer. Only while at least half of the order is left; for less than that we ask after all.
+ */
+async function acceptInAdvance(
+  order: Pick<Order, 'id' | 'orderNumber' | 'ifMissing' | 'customerUserId'>,
+  value: unknown,
+): Promise<boolean> {
+  const proposal = asUsablePartialFulfilment(value)
+  if (order.ifMissing !== 'SEND_REST' || !order.customerUserId || !proposal) return false
+  if (!(proposal.proposedTotal * 2 >= proposal.originalTotal)) return false
+
+  try {
+    const answered = await respondToPartialFulfilment(
+      order.id,
+      { userId: order.customerUserId, role: 'CUSTOMER' },
+      { accepted: true, agreedInAdvance: true },
+    )
+    return !('responseIgnored' in answered)
+  } catch (error) {
+    console.warn(
+      `[NearKart] Could not accept the smaller order ${order.orderNumber} for its customer; asking them instead:`,
+      error instanceof Error ? error.message : error,
+    )
+    return false
+  }
+}
+
+function buildSendRestBody(proposal: InventoryPartialFulfilment): string {
+  const names = [...proposal.removedItems, ...proposal.reducedItems].map((item) => item.name)
+  const missing = names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(' and ')
+  const total = proposal.proposedAmountPayable
+  return `Not enough in the shop: ${missing}. As you asked, the rest is on its way.${total != null ? ` You pay ₹${total}.` : ''}`
+}
 
 /* ────────────────────────────────────────────────────────────────────────────────────────────
  * Shop-side PARTIAL FULFILMENT — the customer's half.
@@ -2758,7 +2812,7 @@ async function answerPartialResponseQuietly(
 async function respondToPartialFulfilment(
   orderId: string,
   accessContext: OrderAccessContext,
-  input: { accepted: boolean },
+  input: { accepted: boolean; agreedInAdvance?: boolean },
 ) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -2879,6 +2933,7 @@ async function respondToPartialFulfilment(
     organizationId: order.shop.inventoryOrganizationId,
     externalOrderId: order.id,
     accepted: input.accepted,
+    agreedInAdvance: input.agreedInAdvance,
     // Only meaningful on acceptance — a declined order is cancelled and owes nothing.
     ...(input.accepted
       ? {

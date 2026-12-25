@@ -460,7 +460,10 @@ interface PushSalesOrderInput {
     addressLine?: string | null
     latitude?: number | null
     longitude?: number | null
+    /** Which account this is, as a hash (customerAccountKey). */
+    key?: string
   }
+  wishes?: { ifMissing: 'ASK' | 'SEND_REST'; paysWith: number | null }
   items: Array<{
     inventoryProductId: string
     inventoryVariantId?: string | null
@@ -648,6 +651,7 @@ async function pushSalesOrderToInventory(
         items: input.items,
         photoItems: input.photoItems?.length ? input.photoItems : undefined,
         notes: input.notes ?? undefined,
+        wishes: input.wishes,
         payment: input.payment ?? undefined,
         delivery: input.delivery ?? undefined,
       },
@@ -684,6 +688,8 @@ async function respondToInventoryPartialFulfilment(input: {
   organizationId: string
   externalOrderId: string
   accepted: boolean
+  /** The customer chose "send the rest" at checkout, so the shop needn't confirm again. */
+  agreedInAdvance?: boolean
   revisedPayment?: {
     discountTotal?: number
     loyaltyDiscount?: number
@@ -697,6 +703,7 @@ async function respondToInventoryPartialFulfilment(input: {
       method: 'POST',
       body: {
         accepted: input.accepted,
+        ...(input.agreedInAdvance ? { agreedInAdvance: true } : {}),
         ...(input.revisedPayment ? { revisedPayment: input.revisedPayment } : {}),
       },
     },
@@ -728,6 +735,21 @@ async function updateInventoryAddItems(input: {
   return inventoryRequest<InventorySalesOrderStatusResponse>(
     `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${input.organizationId}/sales-orders/by-external/${input.externalOrderId}/add-items`,
     { method: 'POST', body: input.action },
+  )
+}
+
+/** The customer corrected flat, landmark, phone or note. Safe to repeat. */
+async function updateInventoryDeliveryDetails(input: {
+  organizationId: string
+  externalOrderId: string
+  addressLine: string
+  phone: string
+  notes: string | null
+}): Promise<void> {
+  const { organizationId, externalOrderId, ...body } = input
+  await inventoryRequest<unknown>(
+    `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${organizationId}/sales-orders/by-external/${externalOrderId}/delivery-details`,
+    { method: 'PATCH', body },
   )
 }
 
@@ -844,6 +866,7 @@ export {
   listInventoryCatalog,
   listInventoryMarketplaceOrganizations,
   pushSalesOrderToInventory,
+  updateInventoryDeliveryDetails,
   respondToInventoryPartialFulfilment,
   searchInventoryShops,
   sendInventoryListingDecision,

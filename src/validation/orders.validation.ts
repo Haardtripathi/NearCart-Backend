@@ -56,6 +56,10 @@ const checkoutPayloadSchema = z.object({
   latitude: z.number().min(-90).max(90).optional().nullable(),
   longitude: z.number().min(-180).max(180).optional().nullable(),
   notes: z.string().trim().max(MAX_NOTES_LENGTH).optional().default(''),
+  // When something is missing: ask me first (default), or send the rest without asking.
+  ifMissing: z.enum(['ASK', 'SEND_REST']).optional(),
+  // The notes the customer pays with, so the driver brings change.
+  paysWith: z.number().int().min(10).max(2000).nullable().optional(),
   // ONLINE PAYMENT DISABLED 2026-09-26 (owner): still parsed so old builds get a readable message
   // from createOrder() (orders.service.ts) rather than a generic 400 — only COD is accepted there.
   paymentMethod: z.enum(['COD', 'ONLINE', 'PAY_ON_PICKUP']),
@@ -119,6 +123,15 @@ const checkoutPayloadSchema = z.object({
   path: ['items'],
 })
 
+/** Corrections to an order on its way: the words on the address, never the place on the map. */
+const deliveryDetailsSchema = z.object({
+  deliveryAddressLine1: checkoutPayloadSchema.shape.deliveryAddressLine1,
+  deliveryAddressLine2: checkoutPayloadSchema.shape.deliveryAddressLine2,
+  landmark: checkoutPayloadSchema.shape.landmark,
+  customerPhone: checkoutPayloadSchema.shape.customerPhone,
+  notes: checkoutPayloadSchema.shape.notes,
+})
+
 /** Which of the shop-priced photo items the customer wants; the rest are removed. */
 const photoItemsResponseSchema = z.object({
   acceptedItemIds: z.array(z.string().trim().min(1).max(MAX_ID_LENGTH)).max(20),
@@ -138,13 +151,15 @@ type PartialFulfilmentResponseInput = z.infer<typeof partialFulfilmentResponseSc
 
 type CheckoutPayloadInput = z.infer<typeof checkoutPayloadSchema>
 type OrderAddItemsInput = z.infer<typeof addItemsSchema>
+type DeliveryDetailsInput = z.infer<typeof deliveryDetailsSchema>
 type CheckoutItemInput = CheckoutPayloadInput['items'][number]
 
-export { addItemsSchema, checkoutPayloadSchema, partialFulfilmentResponseSchema, photoItemsResponseSchema }
+export { addItemsSchema, checkoutPayloadSchema, deliveryDetailsSchema, partialFulfilmentResponseSchema, photoItemsResponseSchema }
 
 export type {
   CheckoutItemInput,
   CheckoutPayloadInput,
+  DeliveryDetailsInput,
   OrderAddItemsInput,
   PartialFulfilmentResponseInput,
 }
