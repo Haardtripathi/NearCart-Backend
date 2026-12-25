@@ -56,6 +56,8 @@ interface InventoryCatalogItem {
   mrp: number | null
   stockStatus: 'IN_STOCK' | 'LOW_STOCK' | 'OUT_OF_STOCK'
   availableQty: number
+  /** The shop's own limit per order; `availableQty` already respects it. Absent = an older deployment. */
+  maxPerOrder?: number | null
   isAvailable: boolean
   category: {
     id: string
@@ -520,7 +522,7 @@ interface PushSalesOrderResponse {
 /** Mirrors `roadView` in NearCart-Inventory's marketplace service. Times are ISO strings. */
 interface InventoryRoadView {
   atDoorSince: string | null
-  delay: { reason: 'TRAFFIC' | 'RAIN' | 'VEHICLE' | 'SHOP' | 'OTHER'; minutes: number; at: string; until: string } | null
+  delay: { reason: 'TRAFFIC' | 'RAIN' | 'VEHICLE' | 'SHOP' | 'OTHER' | 'PACKING'; minutes: number; at: string; until: string } | null
   late: boolean
   shopClosed: boolean
   payByUpi: { upiId: string; payeeName: string; amount: number } | null

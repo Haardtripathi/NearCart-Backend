@@ -227,6 +227,8 @@ describe('what the driver reports from the road', () => {
     const event = (eventType: string, extra: object, status = 'OUT_FOR_DELIVERY') => sendEvent({ externalOrderId: orderId, status, eventType, ...extra }).expect(200)
     await event('DRIVER_DELAYED', { road: { driverName: 'Ravi Kumar', minutes: 20, reason: 'RAIN' } })
     expect(lastPush()).toMatchObject({ title: 'Your order is running late', body: 'About 20 minutes later because of rain. Ravi Kumar is still bringing it.' })
+    await event('DRIVER_DELAYED', { road: { driverName: shopName, minutes: 20, reason: 'PACKING' } })
+    expect(lastPush()).toMatchObject({ title: 'The shop needs a little longer', body: `${shopName} is busy and needs about 20 more minutes to pack your order.` })
     await event('DRIVER_AT_DOOR', { road: { driverName: 'Ravi Kumar', amountToCollect: 140 } })
     expect(lastPush()).toMatchObject({ title: 'Ravi Kumar is at your door', body: `Please keep ₹140 ready and take your order from ${shopName}.` })
     await event('DRIVER_AT_DOOR', { road: { driverName: 'Ravi Kumar', amountToCollect: 0 } })

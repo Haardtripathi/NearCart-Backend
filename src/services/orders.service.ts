@@ -1640,7 +1640,7 @@ const ACTIVE_TRACKING_STATUSES = new Set<OrderStatus>([
 ])
 
 /** Use the driver's remaining route once packed, and the shop estimate during preparation. */
-async function buildOrderTracking(order: OrderWithRelations, deliveryEtaMinutes: number | null) {
+async function buildOrderTracking(order: OrderWithRelations, deliveryEtaMinutes: number | null, road: InventoryRoadView | null) {
   if (!ACTIVE_TRACKING_STATUSES.has(order.status) || !order.shop) {
     return null
   }
@@ -1658,7 +1658,9 @@ async function buildOrderTracking(order: OrderWithRelations, deliveryEtaMinutes:
         customerLongitude: order.longitude,
         mode: 'full',
       })
-      etaMinutes = eta.etaMinutes
+      // The shop asked for more time to pack.
+      const extra = road?.delay ? Math.max(0, Math.ceil((Date.parse(road.delay.until) - Date.now()) / 60_000)) : 0
+      etaMinutes = eta.etaMinutes + extra
     } catch (error) {
       console.warn(`[NearKart] Failed to estimate prep and delivery for order ${order.orderNumber}:`, error)
     }
@@ -1794,7 +1796,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
           ? ('ITEMS_MISSING' as const)
           : null
 
-  const tracking = await buildOrderTracking(refreshedOrder, deliveryEtaMinutes)
+  const tracking = await buildOrderTracking(refreshedOrder, deliveryEtaMinutes, road)
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(refreshedOrder.id)
 
   // `partialFulfilment` is read live from the shop's back office on every fetch and never
@@ -2425,6 +2427,9 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     const { driverName, amountToCollect = 0 } = input.road ?? {}
     copy = { title: driverName ? `${driverName} is at your door` : copy.title, body: copy.body }
     if (amountToCollect > 0) body = `Please keep ₹${amountToCollect} ready and take your order from {shop}.`
+  } else if (input.eventType === 'DRIVER_DELAYED' && input.road?.minutes && input.road.reason === 'PACKING') {
+    copy = { title: 'The shop needs a little longer', body: copy.body }
+    body = `{shop} is busy and needs about ${input.road.minutes} more minutes to pack your order.`
   } else if (input.eventType === 'DRIVER_DELAYED' && input.road?.minutes) {
     const why = DELAY_REASON_COPY[input.road.reason ?? '']
     body = `About ${input.road.minutes} minutes later${why ? ` because of ${why}` : ''}. ${input.road.driverName} is still bringing it.`
