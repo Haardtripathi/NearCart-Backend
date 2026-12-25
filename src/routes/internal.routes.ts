@@ -7,6 +7,7 @@ import {
   listReportedReviewsHandler,
   listReviewsForShopHandler,
   listShopDemandHandler,
+  listWaitingAreasHandler,
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
   reportReviewAsShopHandler,
@@ -29,6 +30,7 @@ router.put('/internal/shops/closed', closeShopsHandler)
 router.get('/internal/shops/reviews', listReviewsForShopHandler)
 router.put('/internal/shops/reviews/:reviewId/reply', answerReviewHandler)
 router.post('/internal/shops/reviews/:reviewId/report', reportReviewAsShopHandler)
+router.get('/internal/area-requests', listWaitingAreasHandler)
 router.get('/internal/reviews/reported', listReportedReviewsHandler)
 router.post('/internal/reviews/reported/:reviewId', decideReportedReviewHandler)
 

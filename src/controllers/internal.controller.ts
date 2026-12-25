@@ -15,6 +15,7 @@ import { kvDel, kvSetNx } from '../lib/kvStore'
 import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
 import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
 import { answerReview, listReviewsForShop } from '../services/order-review.service'
+import { listWaitingAreas } from '../services/area-requests.service'
 import { decideReportedReview, listReportedReviews, reportReviewAsShop } from '../services/review-reports.service'
 import { listShopDemand } from '../services/search-misses.service'
 import { closedShopsSchema, internalShopListingSchema } from '../validation/internal.validation'
@@ -265,6 +266,14 @@ async function reportReviewAsShopHandler(request: Request, response: Response, n
   }
 }
 
+async function listWaitingAreasHandler(_request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    response.status(200).json(await listWaitingAreas())
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function listReportedReviewsHandler(_request: Request, response: Response, next: NextFunction): Promise<void> {
   try {
     response.status(200).json({ items: await listReportedReviews() })
@@ -290,6 +299,7 @@ export {
   listReviewsForShopHandler,
   listShopDemandHandler,
   listShopsTodayStatusHandler,
+  listWaitingAreasHandler,
   receiveInventoryOrderEventHandler,
   reportReviewAsShopHandler,
   saveShopListingHandler,

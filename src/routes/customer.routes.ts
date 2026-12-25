@@ -22,6 +22,7 @@ import {
 // import { validateCouponHandler } from '../controllers/coupon.controller'
 import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
 import { deleteCustomerAccountHandler } from '../controllers/account-deletion.controller'
+import { getAreaRequestHandler, removeAreaRequestHandler, saveAreaRequestHandler } from '../controllers/area-requests.controller'
 import { recordSearchMissHandler } from '../controllers/search-misses.controller'
 import { addStockAlertHandler, listStockAlertsHandler, removeStockAlertHandler } from '../controllers/stock-alerts.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
@@ -48,6 +49,9 @@ router.get('/favorites/shops/ids', listFavoriteShopIdsHandler)
 router.post('/favorites/shops/:shopId', addFavoriteShopHandler)
 router.delete('/favorites/shops/:shopId', removeFavoriteShopHandler)
 router.post('/search-misses', recordSearchMissHandler)
+router.get('/area-request', getAreaRequestHandler)
+router.put('/area-request', saveAreaRequestHandler)
+router.delete('/area-request', removeAreaRequestHandler)
 router.get('/stock-alerts', listStockAlertsHandler)
 router.post('/stock-alerts', addStockAlertHandler)
 router.delete('/stock-alerts/:variantId', removeStockAlertHandler)

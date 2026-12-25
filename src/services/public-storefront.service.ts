@@ -1624,6 +1624,7 @@ async function listInventoryMappingOptions(search?: string | null) {
 }
 
 export {
+  PUBLIC_DELIVERING_SHOP_WHERE,
   PUBLIC_SHOP_WHERE,
   attachLiveEta,
   getAuthoritativeCheckoutSnapshot,

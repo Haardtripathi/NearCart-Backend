@@ -42,6 +42,7 @@ async function deleteCustomerAccount(userId: string, password: string) {
     prisma.favoriteShop.deleteMany({ where: { userId } }),
     prisma.stockAlert.deleteMany({ where: { userId } }),
     prisma.searchMiss.deleteMany({ where: { userId } }),
+    prisma.areaRequest.deleteMany({ where: { userId } }),
     prisma.orderHelpDraft.deleteMany({ where: { userId } }),
     prisma.refreshToken.deleteMany({ where: { userId } }),
   ])

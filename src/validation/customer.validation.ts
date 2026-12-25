@@ -107,6 +107,12 @@ const deleteAccountSchema = z.object({ password: z.string().min(1, 'Enter your p
 const recordId = z.string().trim().min(1).max(100)
 
 // Shops read this word, so only what a product can be called: letters, digits and a little punctuation.
+const areaRequestSchema = z.object({
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  area: z.string().trim().max(80).optional(),
+})
+
 const searchMissSchema = z.object({
   q: z
     .string()
@@ -125,6 +131,7 @@ export {
   createAddressSchema,
   deleteAccountSchema,
   registerDeviceTokenSchema,
+  areaRequestSchema,
   searchMissSchema,
   stockAlertSchema,
   updateAddressSchema,

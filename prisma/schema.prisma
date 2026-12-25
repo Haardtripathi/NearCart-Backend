@@ -82,6 +82,7 @@ model User {
   favoriteShops    FavoriteShop[]
   stockAlerts      StockAlert[]
   searchMisses     SearchMiss[]
+  areaRequest      AreaRequest?
   couponRedemptions CouponRedemption[]
 }
 
@@ -537,6 +538,17 @@ model StockAlert {
 
   @@unique([userId, variantId])
   @@index([shopId])
+}
+
+// Where a customer waits for the first shop (services/area-requests.service.ts). One place each, rounded
+// to about 100 metres; the row goes when they are told, after 180 days, or with the account.
+model AreaRequest {
+  userId    String   @id
+  latitude  Float
+  longitude Float
+  area      String?
+  createdAt DateTime @default(now())
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 // A search that found nothing near the customer (services/search-misses.service.ts). Shops see the
