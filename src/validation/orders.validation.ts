@@ -140,13 +140,14 @@ const photoItemsResponseSchema = z.object({
 })
 
 /**
- * The customer's answer to a shop's partial-fulfilment proposal. Deliberately just the one
- * boolean: the proposal itself (what was removed, what was reduced, what it now costs) lives in
+ * The customer's answer to a shop's partial-fulfilment proposal. Deliberately just a boolean and
+ * which of the offered replacements they take: the proposal itself (what was removed, what was reduced, what it now costs) lives in
  * the shop's back office and is read live over the bridge — a client echoing it back could only
  * ever be stale or tampered with.
  */
 const partialFulfilmentResponseSchema = z.object({
   accepted: z.boolean(),
+  replacementIds: z.array(z.string().trim().min(1).max(MAX_ID_LENGTH)).max(100).optional(),
 })
 
 type PartialFulfilmentResponseInput = z.infer<typeof partialFulfilmentResponseSchema>

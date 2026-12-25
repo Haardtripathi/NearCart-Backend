@@ -2170,6 +2170,12 @@ function buildPartialProposedNotificationBody(
     return null
   }
 
+  const [offer, ...moreOffers] = partialFulfilment.replacements ?? []
+  if (offer) {
+    const more = moreOffers.length > 0 ? ` and ${moreOffers.length} more` : ''
+    return `${shopName} is short of ${offer.forName}. It offers ${offer.name} instead${more}. Tap to choose.`
+  }
+
   const removedCount = partialFulfilment.removedItems.length
   const reducedCount = partialFulfilment.reducedItems.length
   const keptCount = Math.max(0, totalItemCount - removedCount)
@@ -2423,6 +2429,10 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
       }
     }
     body = copy.body
+  } else if (input.eventType === 'CONFIRMED' && order.ifMissing === 'SEND_REST' && acceptedProposal?.replacements?.some(({ accepted }) => !accepted)) {
+    // Often without an answer: they were asked about something else, the time ran out, and the
+    // rest goes out as they wished at checkout.
+    body = buildSendRestBody(acceptedProposal)
   } else if (input.eventType === 'PARTIAL_PROPOSED' && (await acceptInAdvance(order, input.partialFulfilment))) {
     copy = {
       title: `${order.shopName} sends the rest`,
@@ -2466,6 +2476,8 @@ async function acceptInAdvance(
 ): Promise<boolean> {
   const proposal = asUsablePartialFulfilment(value)
   if (order.ifMissing !== 'SEND_REST' || !order.customerUserId || !proposal) return false
+  // They agreed to get less, not to get something else.
+  if (proposal.replacements?.length) return false
   if (!(proposal.proposedTotal * 2 >= proposal.originalTotal)) return false
 
   try {
@@ -2649,8 +2661,16 @@ function planPartialFulfilmentForOrder(
   order: OrderWithRelations,
   proposal: InventoryPartialFulfilment,
 ) {
-  const removedByItemId = matchProposalEntriesToOrderItems(order.items, proposal.removedItems ?? [])
-  const reducedByItemId = matchProposalEntriesToOrderItems(order.items, proposal.reducedItems ?? [])
+  const replacements = (proposal.replacements ?? []).filter((replacement) => replacement.accepted === true)
+  const replacementVariantIds = new Set(replacements.map((replacement) => replacement.variantId))
+  // On a second pass the replacements are in the order already. Another size of the missing item
+  // has the same product id, so without this it would be taken for the missing item and removed.
+  const ordered = order.items.filter((item) => !replacementVariantIds.has(item.inventoryVariantId ?? ''))
+  const removedByItemId = matchProposalEntriesToOrderItems(ordered, proposal.removedItems ?? [])
+  const reducedByItemId = matchProposalEntriesToOrderItems(ordered, proposal.reducedItems ?? [])
+  const addedItems = replacements.filter(
+    ({ variantId }) => !order.items.some((item) => item.inventoryVariantId === variantId),
+  )
 
   const keptItems = order.items
     .filter((item) => !removedByItemId.has(item.id))
@@ -2669,8 +2689,9 @@ function planPartialFulfilmentForOrder(
   return {
     removedItemIds: [...removedByItemId.keys()],
     keptItems,
-    newSubtotal: keptItems.reduce((sum, item) => sum + item.lineTotal, 0),
-    needsApply: removedByItemId.size > 0 || keptItems.some((item) => item.changed),
+    addedItems,
+    newSubtotal: [...keptItems, ...addedItems].reduce((sum, item) => sum + item.lineTotal, 0),
+    needsApply: removedByItemId.size > 0 || addedItems.length > 0 || keptItems.some((item) => item.changed),
   }
 }
 
@@ -2726,6 +2747,25 @@ async function settleAcceptedPartialFulfilmentLocally(
       await transaction.orderItem.update({
         where: { id: item.id },
         data: { quantity: item.quantity, lineTotal: item.lineTotal },
+      })
+    }
+
+    for (const item of plan.addedItems) {
+      await transaction.orderItem.create({
+        data: {
+          orderId: order.id,
+          storeProductId: item.productId,
+          inventoryProductId: item.productId,
+          inventoryVariantId: item.variantId,
+          name: item.name,
+          brand: item.brand,
+          size: item.size,
+          image: item.imageUrl,
+          price: item.unitPrice,
+          mrp: item.mrp,
+          quantity: item.quantity,
+          lineTotal: item.lineTotal,
+        },
       })
     }
 
@@ -2830,7 +2870,7 @@ async function answerPartialResponseQuietly(
 async function respondToPartialFulfilment(
   orderId: string,
   accessContext: OrderAccessContext,
-  input: { accepted: boolean; agreedInAdvance?: boolean },
+  input: { accepted: boolean; agreedInAdvance?: boolean; replacementIds?: string[] },
 ) {
   const order = await prisma.order.findUnique({
     where: { id: orderId },
@@ -2944,7 +2984,19 @@ async function respondToPartialFulfilment(
   }
 
   // Pure computation — nothing is written before the bridge call.
-  const plan = planPartialFulfilmentForOrder(order, proposal)
+  const answered: InventoryPartialFulfilment = {
+    ...proposal,
+    replacements: proposal.replacements?.map((replacement) => ({
+      ...replacement,
+      accepted: input.replacementIds?.includes(replacement.itemId) ?? false,
+    })),
+  }
+  const plan = planPartialFulfilmentForOrder(order, answered)
+
+  if (input.accepted && plan.newSubtotal <= 0) {
+    throw createHttpError(409, 'Nothing is left in this order. Take something instead, or cancel the order.', { code: 'ORDER_EMPTY' })
+  }
+
   const revised = await recomputeDiscountsForReducedOrder(order, plan.newSubtotal)
 
   const bridgeResult = await respondToInventoryPartialFulfilment({
@@ -2952,6 +3004,7 @@ async function respondToPartialFulfilment(
     externalOrderId: order.id,
     accepted: input.accepted,
     agreedInAdvance: input.agreedInAdvance,
+    replacementIds: input.accepted ? input.replacementIds : undefined,
     // Only meaningful on acceptance — a declined order is cancelled and owes nothing.
     ...(input.accepted
       ? {
@@ -2983,7 +3036,7 @@ async function respondToPartialFulfilment(
   }
 
   const updatedOrder = input.accepted
-    ? (await settleAcceptedPartialFulfilmentLocally(order, proposal)).order
+    ? (await settleAcceptedPartialFulfilmentLocally(order, answered)).order
     : // Mirrors what the shop's side did (`cancelSalesOrder` — CANCELLED, no stock reversal
       // because nothing was ever deducted for a pending order).
       await prisma.order.update({

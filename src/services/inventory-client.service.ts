@@ -598,6 +598,25 @@ interface InventoryPartialFulfilmentReducedItem {
   lineTotal: number
 }
 
+/** Something else the shop offers for an item it is short of. */
+interface InventoryPartialFulfilmentReplacement {
+  itemId: string
+  forName: string
+  productId: string
+  variantId: string
+  name: string
+  variantName: string | null
+  size: string | null
+  brand: string | null
+  imageUrl: string | null
+  quantity: number
+  unitPrice: number
+  mrp: number | null
+  lineTotal: number
+  /** Null until the customer answers. */
+  accepted: boolean | null
+}
+
 interface InventoryPartialFulfilment {
   /** `CUSTOMER_ACCEPTED` = the customer approved the revised order and the SHOP still has to
    *  confirm it; `ACCEPTED` = the shop confirmed it and it is now real. See
@@ -609,6 +628,8 @@ interface InventoryPartialFulfilment {
   note: string | null
   removedItems: InventoryPartialFulfilmentRemovedItem[]
   reducedItems: InventoryPartialFulfilmentReducedItem[]
+  /** Not in the totals below until the customer takes them. Absent on an older Inventory. */
+  replacements?: InventoryPartialFulfilmentReplacement[]
   originalTotal: number
   proposedTotal: number
   proposedAmountPayable: number | null
@@ -695,6 +716,8 @@ async function respondToInventoryPartialFulfilment(input: {
   accepted: boolean
   /** The customer chose "send the rest" at checkout, so the shop needn't confirm again. */
   agreedInAdvance?: boolean
+  /** What the customer takes instead, by the id of the item it replaces. */
+  replacementIds?: string[]
   revisedPayment?: {
     discountTotal?: number
     loyaltyDiscount?: number
@@ -709,6 +732,7 @@ async function respondToInventoryPartialFulfilment(input: {
       body: {
         accepted: input.accepted,
         ...(input.agreedInAdvance ? { agreedInAdvance: true } : {}),
+        ...(input.replacementIds?.length ? { replacementIds: input.replacementIds } : {}),
         ...(input.revisedPayment ? { revisedPayment: input.revisedPayment } : {}),
       },
     },
