@@ -563,6 +563,8 @@ interface InventorySalesOrderStatusResponse {
   // `null` means there is genuinely nothing for the customer to review. See
   // `InventoryPartialFulfilment` below.
   partialFulfilment?: InventoryPartialFulfilment | null
+  /** What the shop found missing after it accepted. Absent on an older Inventory. */
+  takenOff?: InventoryTakenOff | null
   photoItems?: unknown
   /** "Add more items" (see add-items.service.ts). null = never used; undefined = an older deployment. */
   addItems?: unknown
@@ -633,6 +635,25 @@ interface InventoryPartialFulfilment {
   originalTotal: number
   proposedTotal: number
   proposedAmountPayable: number | null
+}
+
+/** Mirrors `utils/takenOff.ts` in NearCart-Inventory: already applied there, nobody is asked. */
+interface InventoryTakenOff {
+  at: string
+  items: Array<{
+    itemId: string
+    productId: string | null
+    variantId: string | null
+    name: string
+    variantName: string | null
+    fromQuantity: number
+    /** 0 = not in the order any more. */
+    toQuantity: number
+  }>
+  originalTotal: number
+  total: number
+  amountPayable: number | null
+  customerMayCancel: boolean
 }
 
 interface PartialFulfilmentResponseResult {
@@ -949,6 +970,7 @@ export type {
   InventoryMarketplaceOption,
   InventoryNotice,
   InventoryPartialFulfilment,
+  InventoryTakenOff,
   InventoryPartialFulfilmentReducedItem,
   InventoryPartialFulfilmentRemovedItem,
   InventoryRoadView,

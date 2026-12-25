@@ -35,6 +35,7 @@ import {
 } from './inventory-client.service'
 import type {
   InventoryPartialFulfilment,
+  InventoryTakenOff,
   InventoryRoadView,
   InventorySalesOrderStatusResponse,
   PushSalesOrderPayment,
@@ -1386,6 +1387,7 @@ async function refreshOrderStatusFromInventory(
 ): Promise<{
   order: OrderWithRelations
   partialFulfilment: InventoryPartialFulfilment | null
+  takenOff?: InventoryTakenOff | null
   deliveryEtaMinutes?: number | null
   noDriverCancelAt?: string | null
   notPackedCancelAt?: string | null
@@ -1404,6 +1406,7 @@ async function refreshOrderStatusFromInventory(
       noDriverCancelAt: bridgeStatus.noDriverCancelAt ?? null,
       notPackedCancelAt: bridgeStatus.notPackedCancelAt ?? null,
       road: bridgeStatus.road ?? null,
+      takenOff: bridgeStatus.takenOff ?? null,
       addItems: bridgeStatus.addItems,
     }
   } catch (error) {
@@ -1685,13 +1688,14 @@ async function reconcileOrderWithInventory(
 ): Promise<{
   order: OrderWithRelations
   partialFulfilment: InventoryPartialFulfilment | null
+  takenOff: InventoryTakenOff | null
   deliveryEtaMinutes: number | null
   noDriverCancelAt: string | null
   notPackedCancelAt: string | null
   road: InventoryRoadView | null
   addItems: unknown
 }> {
-  const { order: polledOrder, partialFulfilment, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null, road = null, addItems } = await refreshOrderStatusFromInventory(order)
+  const { order: polledOrder, partialFulfilment, takenOff = null, deliveryEtaMinutes = null, noDriverCancelAt = null, notPackedCancelAt = null, road = null, addItems } = await refreshOrderStatusFromInventory(order)
   let refreshedOrder = polledOrder
 
   if (partialFulfilment && isAcceptedPartialFulfilmentState(partialFulfilment.state)) {
@@ -1705,7 +1709,9 @@ async function reconcileOrderWithInventory(
     }
   }
 
-  return { order: refreshedOrder, partialFulfilment, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, road, addItems }
+  if (takenOff) refreshedOrder = (await settleTakenOff(refreshedOrder.id, takenOff)) ?? refreshedOrder
+
+  return { order: refreshedOrder, partialFulfilment, takenOff, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, road, addItems }
 }
 
 /**
@@ -1758,7 +1764,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
 
   assertOrderAccessible(order, accessContext)
 
-  const { order: refreshedOrder, partialFulfilment: liveProposal, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, road, addItems } = await reconcileOrderWithInventory(order)
+  const { order: refreshedOrder, partialFulfilment: liveProposal, takenOff, deliveryEtaMinutes, noDriverCancelAt, notPackedCancelAt, road, addItems } = await reconcileOrderWithInventory(order)
   let partialFulfilment = liveProposal
   if (!partialFulfilment && order.status === 'CANCELLED' && order.inventorySalesOrderId) {
     // Terminal orders skip status reconciliation, but a closed proposal explains the cancellation.
@@ -1784,7 +1790,9 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
       ? ('NO_DRIVER' as const)
       : refreshedOrder.status === 'ACCEPTED' && isDue(notPackedCancelAt)
         ? ('NOT_PACKED' as const)
-        : null
+        : takenOff?.customerMayCancel && (refreshedOrder.status === 'ACCEPTED' || refreshedOrder.status === 'READY_FOR_PICKUP')
+          ? ('ITEMS_MISSING' as const)
+          : null
 
   const tracking = await buildOrderTracking(refreshedOrder, deliveryEtaMinutes)
   const loyaltyRedemption = await getLoyaltyRedemptionForOrder(refreshedOrder.id)
@@ -1811,6 +1819,7 @@ async function getOrderById(orderId: string, accessContext: OrderAccessContext) 
     tracking,
     loyaltyRedemption,
     partialFulfilment,
+    takenOff,
     addItems: buildAddItemsView(refreshedOrder, addItems, partialFulfilment?.state === 'AWAITING_CUSTOMER'),
   }
 }
@@ -2032,6 +2041,8 @@ const INVENTORY_ORDER_EVENT_TYPES = [
   'PARTIAL_ACCEPTED',
   'PARTIAL_DECLINED',
   'PARTIAL_EXPIRED',
+  // The shop accepted, then found something missing while packing. The order is already smaller.
+  'ITEMS_TAKEN_OFF',
   // The shop priced the photo items: the customer has to accept or remove them.
   'PHOTO_ITEMS_PRICED',
   'PHOTO_PRICES_EXPIRED',
@@ -2054,6 +2065,9 @@ interface InventoryOrderEventInput {
   // Sent on every PARTIAL_* event so the customer push can name what actually changed without a
   // second round trip back over the bridge.
   partialFulfilment?: InventoryPartialFulfilment | null
+  /** ITEMS_TAKEN_OFF: everything missing so far, and the names of what went this time. */
+  takenOff?: InventoryTakenOff | null
+  takenOffNow?: string[]
   /** PHOTO_ITEMS_PRICED: the shop's prices. */
   photoItems?: BridgePhotoItems | null
   // Delivery-proof photo (Cloudinary URL), present on a DELIVERED event once the sibling
@@ -2135,6 +2149,7 @@ const ORDER_EVENT_NOTIFICATION_COPY: Record<
     title: 'Order cancelled',
     body: "The updated order wasn't approved in time, so it has been cancelled. Nothing will be charged.",
   },
+  ITEMS_TAKEN_OFF: { title: '{shop} is missing something', body: 'Your order got smaller. Tap to see it.' },
   PHOTO_ITEMS_PRICED: {
     title: 'Prices are in — please check',
     body: 'The shop priced your photo items. Tap to accept or remove them.',
@@ -2361,6 +2376,8 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     }
   }
 
+  if (input.eventType === 'ITEMS_TAKEN_OFF') await settleTakenOff(order.id, input.takenOff)
+
   if ((input.eventType === 'REJECTED' || input.eventType === 'DELIVERY_FAILED') && input.rejectionReason?.trim()) {
     await recordRejectionReason(order.id, input.rejectionReason, input.failureCode)
   }
@@ -2433,6 +2450,8 @@ async function applyInventoryOrderEvent(input: InventoryOrderEventInput): Promis
     // Often without an answer: they were asked about something else, the time ran out, and the
     // rest goes out as they wished at checkout.
     body = buildSendRestBody(acceptedProposal)
+  } else if (input.eventType === 'ITEMS_TAKEN_OFF' && input.takenOff) {
+    body = buildTakenOffBody(input.takenOff, input.takenOffNow)
   } else if (input.eventType === 'PARTIAL_PROPOSED' && (await acceptInAdvance(order, input.partialFulfilment))) {
     copy = {
       title: `${order.shopName} sends the rest`,
@@ -2496,9 +2515,48 @@ async function acceptInAdvance(
   }
 }
 
+function joinNames(names: string[]): string {
+  return names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(' and ')
+}
+
+function buildTakenOffBody(takenOff: InventoryTakenOff, now: string[] | undefined): string {
+  const missing = joinNames(now?.length ? now : takenOff.items.map((item) => item.name))
+  return [
+    `While packing, the shop found it doesn't have enough: ${missing}.`,
+    takenOff.amountPayable != null ? `You pay ₹${takenOff.amountPayable} now.` : '',
+    takenOff.customerMayCancel ? "You can cancel if you don't want the rest." : '',
+  ].filter(Boolean).join(' ')
+}
+
+/** Brings this app's items and bill in line with what the shop took out. Never throws. */
+async function settleTakenOff(orderId: string, takenOff: InventoryTakenOff | null | undefined): Promise<OrderWithRelations | null> {
+  if (!Array.isArray(takenOff?.items)) return null
+
+  try {
+    const order = await prisma.order.findUnique({ where: { id: orderId }, include: { items: true, shop: true, review: true } })
+    if (!order) return null
+    const entries = takenOff.items.map((item) => ({ ...item, quantity: item.fromQuantity, lineTotal: 0, reason: null }))
+    const { order: settled } = await settleAcceptedPartialFulfilmentLocally(order, {
+      state: 'ACCEPTED',
+      proposedAt: takenOff.at,
+      respondedAt: takenOff.at,
+      expiresAt: takenOff.at,
+      note: null,
+      removedItems: entries.filter((item) => item.toQuantity === 0),
+      reducedItems: entries.filter((item) => item.toQuantity > 0),
+      originalTotal: takenOff.originalTotal,
+      proposedTotal: takenOff.total,
+      proposedAmountPayable: takenOff.amountPayable,
+    })
+    return settled
+  } catch (error) {
+    console.warn(`[NearKart] Could not take the missing items out of order ${orderId}:`, error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
 function buildSendRestBody(proposal: InventoryPartialFulfilment): string {
-  const names = [...proposal.removedItems, ...proposal.reducedItems].map((item) => item.name)
-  const missing = names.length > 2 ? `${names.slice(0, 2).join(', ')} and ${names.length - 2} more` : names.join(' and ')
+  const missing = joinNames([...proposal.removedItems, ...proposal.reducedItems].map((item) => item.name))
   const total = proposal.proposedAmountPayable
   return `Not enough in the shop: ${missing}. As you asked, the rest is on its way.${total != null ? ` You pay ₹${total}.` : ''}`
 }
@@ -2563,6 +2621,9 @@ function matchProposalEntriesToOrderItems<
     const item = items.find(
       (candidate) =>
         !claimed.has(candidate.id) &&
+        // Two sizes of one product: with both sizes known, the other one is not a match. Once the
+        // missing size was gone, a second pass took the remaining one out as well.
+        !(entry.variantId && candidate.inventoryVariantId) &&
         (candidate.inventoryProductId ?? candidate.storeProductId) === entry.productId,
     )
 

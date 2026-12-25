@@ -54,6 +54,9 @@ const orderEventSchema = z.object({
   // call, and the one consumer (`applyInventoryOrderEvent`, for the push body) treats every
   // field defensively.
   partialFulfilment: z.unknown().optional(),
+  // ITEMS_TAKEN_OFF: everything missing so far, and the names of what went this time.
+  takenOff: z.unknown().optional(),
+  takenOffNow: z.array(z.string()).optional(),
   // The shop's photo item prices, on PHOTO_ITEMS_PRICED. Same trusted channel as above.
   photoItems: z.unknown().optional(),
   // DRIVER_AT_DOOR and DRIVER_DELAYED: what the driver reported.
