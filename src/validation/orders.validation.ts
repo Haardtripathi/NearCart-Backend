@@ -1,5 +1,6 @@
 import { z } from 'zod'
 
+import { notSoldOnline } from '../utils/not-sold-online'
 import { INDIAN_MOBILE_MESSAGE, normalizeIndianMobile } from '../utils/phone'
 import { basketShopIdsSchema, cartValidationItemSchema, deliverFromSchema, deliverySpeedSchema } from './public.validation'
 
@@ -14,7 +15,12 @@ const MAX_ID_LENGTH = 100
 const MAX_CHECKOUT_ITEMS = 200
 
 const photoItemSchema = z.object({
-  note: z.string().trim().max(500).optional(),
+  note: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((note) => !notSoldOnline(note), "Shops can't send tobacco or alcohol through NearCart. Please take it out of your photo items.")
+    .optional(),
   quantity: z.number().int().min(1).max(99),
   photos: z.array(z.string().url().max(500)).min(1, 'Each photo item needs a photo').max(3),
 })
