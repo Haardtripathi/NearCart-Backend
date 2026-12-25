@@ -27,7 +27,15 @@ import {
 } from '../utils/geo'
 import { resolveBasketDeliveryAllocation } from './delivery-pricing.service'
 import type { BasketAllocation } from './delivery-pricing.service'
-import { assertShopIsOpenToday, assertShopOffersDelivery, getShopTodayStatus, isShopOpenNow } from '../utils/shop-availability'
+import {
+  SHOP_HOURS_SELECT,
+  assertShopIsOpenToday,
+  assertShopOffersDelivery,
+  getShopClosedInfo,
+  getShopHoursText,
+  getShopTodayStatus,
+  isShopOpenNow,
+} from '../utils/shop-availability'
 import { buildShopSearchWhere, filterShopsBySearch, parseShopSearch } from '../utils/shop-search'
 import type {
   CartValidationItemInput,
@@ -102,11 +110,7 @@ const PUBLIC_SHOP_SUMMARY_SELECT = {
   minimumOrderAmount: true,
   deliveryFeeDefault: true,
   deliveryEnabled: true,
-  openingTime: true,
-  closingTime: true,
-  isOpenToday: true,
-  todayStatusReason: true,
-  todayStatusUpdatedAt: true,
+  ...SHOP_HOURS_SELECT,
   latitude: true,
   longitude: true,
   serviceRadiusKm: true,
@@ -172,6 +176,7 @@ function mapPublicShopSummary(shop: PublicShopSummaryRow) {
   // opening/closing-time window (unchanged from before) — the reconciliation only forces the
   // one direction that was actively misleading.
   const isOpenNow = todayStatus === 'CLOSED' ? false : isShopOpenNow(shop)
+  const closed = getShopClosedInfo(shop)
 
   return {
     id: shop.id,
@@ -188,7 +193,10 @@ function mapPublicShopSummary(shop: PublicShopSummaryRow) {
     deliveryEnabled: shop.deliveryEnabled,
     isOpenNow,
     todayStatus,
-    todayStatusReason: shop.todayStatusReason,
+    todayStatusReason: todayStatus === 'CLOSED' ? (closed?.reason ?? null) : null,
+    // Why customers can't order right now and until when: "Break till 4:00 PM". Null while open.
+    openNote: closed?.note ?? null,
+    hoursText: getShopHoursText(shop),
     // On the list too (2026-09-25) so a card can say "Opens at 7:00 AM" instead of "Opening soon".
     openingTime: shop.openingTime,
     closingTime: shop.closingTime,

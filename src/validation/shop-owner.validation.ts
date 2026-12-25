@@ -113,6 +113,28 @@ const updateShopTodayStatusSchema = z.object({
   closingTime: shopClockTime.optional(),
 })
 
+const shopDay = z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Use YYYY-MM-DD').refine((day) => !Number.isNaN(Date.parse(day)), 'No such day')
+
+const updateShopScheduleSchema = z.object({
+  breakTime: z
+    .object({ from: shopClockTime, to: shopClockTime })
+    .refine((value) => value.from !== value.to, 'The break needs a start and an end')
+    .nullish(),
+  // 0 = Sunday. Seven days off is a shop that never opens: that is closing it, not a day off.
+  weeklyOffDays: z.array(z.number().int().min(0).max(6)).max(6).optional(),
+  holidays: z
+    .array(
+      z
+        .object({ from: shopDay, to: shopDay, reason: z.string().trim().max(60).optional() })
+        .refine((value) => value.from <= value.to, 'The last day is before the first'),
+    )
+    .max(20)
+    .optional(),
+  // null or 0 = take orders again now.
+  pauseMinutes: z.number().int().min(0).max(240).nullish(),
+})
+
+type UpdateShopScheduleInput = z.infer<typeof updateShopScheduleSchema>
 type UpdateShopOwnerProfileInput = z.infer<typeof updateShopOwnerProfileSchema>
 type CreateShopInput = z.infer<typeof createShopSchema>
 type UpdateShopInput = z.infer<typeof updateShopSchema>
@@ -121,6 +143,7 @@ type UpdateShopTodayStatusInput = z.infer<typeof updateShopTodayStatusSchema>
 export {
   createShopSchema,
   updateShopOwnerProfileSchema,
+  updateShopScheduleSchema,
   updateShopSchema,
   updateShopTodayStatusSchema,
 }
@@ -129,5 +152,6 @@ export type {
   CreateShopInput,
   UpdateShopInput,
   UpdateShopOwnerProfileInput,
+  UpdateShopScheduleInput,
   UpdateShopTodayStatusInput,
 }

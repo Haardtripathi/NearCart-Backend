@@ -3,6 +3,7 @@ import { z } from 'zod'
 
 import {
   listLinkedShopsTodayStatus,
+  updateLinkedShopsSchedule,
   updateLinkedShopsTodayStatus,
 } from '../services/internal-shop-status.service'
 import { saveInternalShopListing } from '../services/internal-shop-listing.service'
@@ -15,7 +16,7 @@ import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
 import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
 import { listShopDemand } from '../services/search-misses.service'
 import { internalShopListingSchema } from '../validation/internal.validation'
-import { updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
+import { updateShopScheduleSchema, updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
 const orderEventSchema = z.object({
   externalOrderId: z.string().trim().min(1),
@@ -174,6 +175,16 @@ async function updateShopsTodayStatusHandler(
   }
 }
 
+const internalUpdateShopScheduleSchema = updateShopScheduleSchema.extend(shopTodayStatusScopeSchema.shape)
+
+async function updateShopsScheduleHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    response.status(200).json(await updateLinkedShopsSchedule(internalUpdateShopScheduleSchema.parse(request.body)))
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function saveShopListingHandler(
   request: Request,
   response: Response,
@@ -209,5 +220,6 @@ export {
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
   saveShopListingHandler,
+  updateShopsScheduleHandler,
   updateShopsTodayStatusHandler,
 }

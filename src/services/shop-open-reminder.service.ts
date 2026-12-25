@@ -1,7 +1,7 @@
 import prisma from '../lib/prisma'
 import { kvDel, kvSetNx } from '../lib/kvStore'
 import { sendInventoryShopOpenReminder } from './inventory-client.service'
-import { getShopTodayStatus } from '../utils/shop-availability'
+import { SHOP_HOURS_SELECT, getShopTodayStatus } from '../utils/shop-availability'
 import { PUBLIC_SHOP_WHERE } from './public-storefront.service'
 
 /**
@@ -176,10 +176,7 @@ async function sendShopOpenReminders(): Promise<{ considered: number; reminded: 
       name: true,
       inventoryOrganizationId: true,
       inventoryBranchId: true,
-      isOpenToday: true,
-      todayStatusUpdatedAt: true,
-      openingTime: true,
-      closingTime: true,
+      ...SHOP_HOURS_SELECT,
     },
     orderBy: { id: 'asc' },
     take: REMINDER_BATCH_SIZE,

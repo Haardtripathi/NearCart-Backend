@@ -153,6 +153,13 @@ model Shop {
   isOpenToday       Boolean?
   todayStatusReason String?
   todayStatusUpdatedAt DateTime?
+  // Planned closures (see utils/shop-availability.ts). Times are "HH:MM", days are India dates.
+  breakStart        String?
+  breakEnd          String?
+  weeklyOffDays     String? // "0,3" = Sunday and Wednesday
+  holidays          Json? // [{ from: "YYYY-MM-DD", to: "YYYY-MM-DD", reason?: string }]
+  // "Too busy, no orders for 30 minutes": ends by itself.
+  pausedUntil       DateTime?
   isActive       Boolean            @default(true)
   approvalStatus ShopApprovalStatus @default(PENDING)
   createdAt      DateTime           @default(now())

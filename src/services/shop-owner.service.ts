@@ -380,6 +380,8 @@ function buildShopTodayStatusData(payload: UpdateShopTodayStatusInput) {
       ? null
       : normalizeOptionalString(payload.reason),
     todayStatusUpdatedAt: new Date(),
+    // Opening or closing for the day ends a "no orders for 30 minutes".
+    pausedUntil: null,
     ...(payload.openingTime ? { openingTime: payload.openingTime } : {}),
     ...(payload.closingTime ? { closingTime: payload.closingTime } : {}),
   }

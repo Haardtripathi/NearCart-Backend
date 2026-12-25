@@ -1,45 +1,99 @@
+/** Real opening hours: a lunch break, Sundays off, Diwali week, and "too busy for 30 minutes". */
 import { describe, expect, it } from 'vitest'
 
-import { getShopTodayStatus, isShopOpenNow } from '../../src/utils/shop-availability'
+import { getShopClosedInfo, getShopHoursText, getShopTodayStatus, isShopOpenNow } from '../../src/utils/shop-availability'
 
-/** An instant given as India wall-clock time. */
-const ist = (value: string) => new Date(`${value}:00+05:30`)
-const shop = (openingTime: string | null, closingTime: string | null, confirmedAt: string, isOpenToday = true) => ({
-  openingTime,
-  closingTime,
-  isOpenToday,
-  todayStatusUpdatedAt: ist(confirmedAt),
+const ist = (time: string) => new Date(`${time}:00+05:30`)
+
+// Friday 25 December 2026.
+const base = {
+  isOpenToday: true as boolean | null,
+  todayStatusUpdatedAt: ist('2026-12-25T07:00') as Date | null,
+  todayStatusReason: null as string | null,
+  openingTime: '07:00' as string | null,
+  closingTime: '22:00' as string | null,
+  breakStart: null as string | null,
+  breakEnd: null as string | null,
+  weeklyOffDays: null as string | null,
+  holidays: null as unknown,
+  pausedUntil: null as Date | null,
+}
+const note = (shop: Partial<typeof base>, at: string) => getShopClosedInfo({ ...base, ...shop }, ist(at))?.note ?? null
+const status = (shop: Partial<typeof base>, at: string) => getShopTodayStatus({ ...base, ...shop }, ist(at))
+
+describe('lunch break', () => {
+  const shop = { breakStart: '13:00', breakEnd: '16:00' }
+
+  it('stops orders only between the two times', () => {
+    expect(note(shop, '2026-12-25T12:59')).toBeNull()
+    expect(note(shop, '2026-12-25T13:00')).toBe('Break till 4:00 PM')
+    expect(note(shop, '2026-12-25T15:59')).toBe('Break till 4:00 PM')
+    expect(note(shop, '2026-12-25T16:00')).toBeNull()
+    expect(isShopOpenNow({ ...base, ...shop }, ist('2026-12-25T14:00'))).toBe(false)
+  })
+
+  it('says when it opens tomorrow once the day is over', () => {
+    expect(note(shop, '2026-12-25T22:30')).toBe('Opens at 7:00 AM')
+  })
+
+  it('works for a shop without opening hours', () => {
+    expect(note({ ...shop, openingTime: null, closingTime: null }, '2026-12-25T14:00')).toBe('Break till 4:00 PM')
+  })
 })
 
-describe('shop opening hours', () => {
-  it('follows the clock in India, including hours past midnight', () => {
-    const day = { openingTime: '07:00', closingTime: '23:00' }
-    expect(isShopOpenNow(day, ist('2026-12-17T06:59'))).toBe(false)
-    expect(isShopOpenNow(day, ist('2026-12-17T07:00'))).toBe(true)
-    expect(isShopOpenNow(day, ist('2026-12-17T23:00'))).toBe(true)
-    expect(isShopOpenNow(day, ist('2026-12-17T23:01'))).toBe(false)
+describe('weekly day off', () => {
+  const shop = { weeklyOffDays: '0' }
 
-    const late = { openingTime: '07:00', closingTime: '02:00' }
-    expect(isShopOpenNow(late, ist('2026-12-18T00:00'))).toBe(true)
-    expect(isShopOpenNow(late, ist('2026-12-18T02:01'))).toBe(false)
-
-    expect(isShopOpenNow({ openingTime: '00:00', closingTime: '00:00' }, ist('2026-12-18T15:00'))).toBe(true)
-    expect(isShopOpenNow({ openingTime: null, closingTime: '02:00' })).toBeNull()
+  it('is closed on that day without asking the owner', () => {
+    expect(status(shop, '2026-12-27T09:00')).toBe('CLOSED')
+    expect(note(shop, '2026-12-27T09:00')).toBe('Closed today')
+    expect(getShopClosedInfo({ ...base, ...shop }, ist('2026-12-27T09:00'))?.sentence).toBe('is closed today (closed on Sundays).')
+    expect(status(shop, '2026-12-28T09:00')).toBe('PENDING_CONFIRMATION')
   })
 
-  it('asks again each day for a shop that closes before midnight', () => {
-    const day = shop('07:00', '23:00', '2026-12-17T08:00')
-    expect(getShopTodayStatus(day, ist('2026-12-17T23:59'))).toBe('OPEN')
-    expect(getShopTodayStatus(day, ist('2026-12-18T00:00'))).toBe('PENDING_CONFIRMATION')
-    expect(getShopTodayStatus(shop(null, null, '2026-12-17T05:00'), ist('2026-12-17T05:31'))).toBe('OPEN')
+  it('lets the owner open anyway', () => {
+    expect(status({ ...shop, todayStatusUpdatedAt: ist('2026-12-27T08:00') }, '2026-12-27T09:00')).toBe('OPEN')
   })
 
-  it("keeps yesterday's answer until a late shop closes", () => {
-    const late = shop('07:00', '02:00', '2026-12-17T08:00')
-    expect(getShopTodayStatus(late, ist('2026-12-18T01:59'))).toBe('OPEN')
-    expect(getShopTodayStatus(late, ist('2026-12-18T02:01'))).toBe('PENDING_CONFIRMATION')
-    expect(getShopTodayStatus(shop('07:00', '02:00', '2026-12-17T20:00', false), ist('2026-12-18T01:00'))).toBe('CLOSED')
-    // Confirmed at half past midnight for the night before: the new morning still has to be confirmed.
-    expect(getShopTodayStatus(shop('07:00', '02:00', '2026-12-18T00:30'), ist('2026-12-18T07:00'))).toBe('PENDING_CONFIRMATION')
+  it('does not promise tomorrow morning on the evening before', () => {
+    expect(note({ ...shop, todayStatusUpdatedAt: ist('2026-12-26T07:00') }, '2026-12-26T22:30')).toBe('Closed, opens Mon 28 Dec')
+  })
+})
+
+describe('holidays', () => {
+  const diwali = { holidays: [{ from: '2026-12-25', to: '2026-12-26', reason: 'Family wedding' }], weeklyOffDays: '0', todayStatusUpdatedAt: null, isOpenToday: null }
+
+  it('names the first open day, also past the Sunday that follows', () => {
+    const info = getShopClosedInfo({ ...base, ...diwali }, ist('2026-12-25T09:00'))
+    expect(info?.note).toBe('Closed, opens Mon 28 Dec')
+    expect(info?.sentence).toBe('is closed (Family wedding). It opens again on Mon 28 Dec.')
+  })
+
+  it('ends by itself', () => {
+    expect(status(diwali, '2026-12-28T08:00')).toBe('PENDING_CONFIRMATION')
+  })
+
+  it('counts the night of a shop open past midnight to the day before', () => {
+    const late = { ...diwali, weeklyOffDays: null, openingTime: '07:00', closingTime: '02:00', isOpenToday: true, todayStatusUpdatedAt: ist('2026-12-24T07:00') }
+    expect(status(late, '2026-12-25T01:30')).toBe('OPEN')
+    expect(status(late, '2026-12-25T07:30')).toBe('CLOSED')
+  })
+})
+
+describe('too busy for a while', () => {
+  const shop = { pausedUntil: ist('2026-12-25T18:30') }
+
+  it('stops orders and starts again by itself', () => {
+    expect(note(shop, '2026-12-25T18:00')).toBe('Busy, back at 6:30 PM')
+    expect(note(shop, '2026-12-25T18:30')).toBeNull()
+  })
+})
+
+describe('hours in words', () => {
+  it('puts everything in one line', () => {
+    expect(getShopHoursText({ ...base, breakStart: '13:00', breakEnd: '16:00', weeklyOffDays: '0,3' })).toBe(
+      '7:00 AM – 10:00 PM, break 1:00 PM – 4:00 PM, closed on Sundays and Wednesdays',
+    )
+    expect(getShopHoursText({ ...base, openingTime: null, closingTime: null })).toBeNull()
   })
 })

@@ -19,6 +19,7 @@ import prisma from '../../src/lib/prisma'
 
 const TOKEN_HEADER = 'x-internal-service-token'
 const PATH = '/api/internal/shops/today-status'
+const SCHEDULE_PATH = '/api/internal/shops/schedule'
 
 async function createLinkedShop(organizationId: string, branchId: string | null) {
   const registerResponse = await request(app)
@@ -88,6 +89,9 @@ describe('internal shop today-status endpoints', () => {
     expect(Object.keys(initial.body.items[0]).sort()).toEqual(
       [
         'approvalStatus',
+        'breakEnd',
+        'breakStart',
+        'closedKind',
         'closingTime',
         'inventoryBranchId',
         'isOpenToday',
@@ -99,6 +103,12 @@ describe('internal shop today-status endpoints', () => {
         'todayStatusReason',
         'todayStatusUpdatedAt',
         'updatedAt',
+        'holidays',
+        'hoursText',
+        'openNote',
+        'pausedUntil',
+        'takingOrders',
+        'weeklyOffDays',
       ].sort(),
     )
 
@@ -217,5 +227,38 @@ describe('internal shop today-status endpoints', () => {
 
     const missingQuery = await request(app).get(PATH).set(TOKEN_HEADER, env.inventoryInternalToken)
     expect(missingQuery.status).toBe(400)
+  })
+
+  it('saves the break, days off, holidays and a pause, and checks what it is sent', async () => {
+    const organizationId = `org-${randomUUID()}`
+    const branchId = `branch-${randomUUID()}`
+    await createLinkedShop(organizationId, branchId)
+    const token = env.inventoryInternalToken
+    const save = (body: object) => request(app).patch(SCHEDULE_PATH).set(TOKEN_HEADER, token).send({ organizationId, branchId, ...body })
+    const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })
+
+    await request(app).patch(PATH).set(TOKEN_HEADER, token).send({ organizationId, branchId, isOpen: true }).expect(200)
+    const paused = await save({ pauseMinutes: 30, breakTime: { from: '13:00', to: '16:00' }, weeklyOffDays: [3, 0, 3].filter((day) => day !== new Date().getDay()) }).expect(200)
+    expect(paused.body.items[0]).toMatchObject({ todayStatus: 'OPEN', takingOrders: false, closedKind: 'PAUSED', breakStart: '13:00', breakEnd: '16:00' })
+    expect(new Date(paused.body.items[0].pausedUntil).getTime()).toBeGreaterThan(Date.now() + 29 * 60_000)
+
+    // Back to work; the other settings stay.
+    const resumed = await save({ pauseMinutes: null, breakTime: null }).expect(200)
+    expect(resumed.body.items[0]).toMatchObject({ takingOrders: true, openNote: null, pausedUntil: null, breakStart: null })
+    expect(resumed.body.items[0].weeklyOffDays).toEqual(paused.body.items[0].weeklyOffDays)
+
+    // A holiday that starts today closes the shop that was opened this morning.
+    const holiday = await save({ holidays: [{ from: '2020-01-01', to: '2020-01-02' }, { from: today, to: today, reason: 'Uttarayan' }] }).expect(200)
+    expect(holiday.body.items[0]).toMatchObject({ todayStatus: 'CLOSED', todayStatusReason: 'Uttarayan', takingOrders: false })
+    expect(holiday.body.items[0].holidays).toEqual([{ from: today, to: today, reason: 'Uttarayan' }])
+
+    // …and the owner can still change their mind and open.
+    const open = await request(app).patch(PATH).set(TOKEN_HEADER, token).send({ organizationId, branchId, isOpen: true }).expect(200)
+    expect(open.body.items[0]).toMatchObject({ todayStatus: 'OPEN', takingOrders: true })
+
+    await save({ holidays: [{ from: '2026-12-31', to: '2026-12-30' }] }).expect(400)
+    await save({ weeklyOffDays: [0, 1, 2, 3, 4, 5, 6] }).expect(400)
+    await save({ breakTime: { from: '13:00', to: '13:00' } }).expect(400)
+    await save({ pauseMinutes: 1000 }).expect(400)
   })
 })
