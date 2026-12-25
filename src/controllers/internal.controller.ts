@@ -6,7 +6,7 @@ import {
   updateLinkedShopsSchedule,
   updateLinkedShopsTodayStatus,
 } from '../services/internal-shop-status.service'
-import { saveInternalShopListing } from '../services/internal-shop-listing.service'
+import { closeShopsOfOrganization, saveInternalShopListing } from '../services/internal-shop-listing.service'
 import {
   applyInventoryOrderEvent,
   INVENTORY_ORDER_EVENT_TYPES,
@@ -17,7 +17,7 @@ import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
 import { answerReview, listReviewsForShop } from '../services/order-review.service'
 import { decideReportedReview, listReportedReviews, reportReviewAsShop } from '../services/review-reports.service'
 import { listShopDemand } from '../services/search-misses.service'
-import { internalShopListingSchema } from '../validation/internal.validation'
+import { closedShopsSchema, internalShopListingSchema } from '../validation/internal.validation'
 import { internalShopReviewsSchema, reviewDecisionSchema, shopReviewReplySchema, shopReviewReportSchema } from '../validation/order-review.validation'
 import { updateShopScheduleSchema, updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
@@ -228,6 +228,16 @@ async function listShopDemandHandler(request: Request, response: Response, next:
   }
 }
 
+async function closeShopsHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const { organizationId, state } = closedShopsSchema.parse(request.body)
+    await closeShopsOfOrganization(organizationId, state)
+    response.status(200).json({ ok: true })
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function listReviewsForShopHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
   try {
     response.status(200).json(await listReviewsForShop(internalShopReviewsSchema.parse(request.query)))
@@ -274,6 +284,7 @@ async function decideReportedReviewHandler(request: Request, response: Response,
 
 export {
   answerReviewHandler,
+  closeShopsHandler,
   decideReportedReviewHandler,
   listReportedReviewsHandler,
   listReviewsForShopHandler,

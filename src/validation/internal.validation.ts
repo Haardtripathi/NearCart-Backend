@@ -1,6 +1,9 @@
 import { z } from 'zod'
 
 const text = (max: number) => z.string().trim().min(1).max(max)
+/** A shop owner deleted their account: see closeShopsOfOrganization. */
+const closedShopsSchema = z.object({ organizationId: z.string().trim().min(1), state: z.enum(['HIDDEN', 'OPEN', 'GONE']) })
+
 const optionalText = (max: number) => z.string().trim().max(max).nullish()
 
 /** PUT /internal/shops/listing — everything a customer needs to find and reach the shop. */
@@ -26,5 +29,5 @@ const internalShopListingSchema = z.object({
 
 type InternalShopListingInput = z.infer<typeof internalShopListingSchema>
 
-export { internalShopListingSchema }
+export { closedShopsSchema, internalShopListingSchema }
 export type { InternalShopListingInput }

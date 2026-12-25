@@ -189,6 +189,44 @@ describe('listing a shop that signed up in the Partner app', () => {
     expect(new Set(shops.map((shop) => shop.ownerProfileId)).size).toBe(1)
   })
 
+  it('the only owner deletes the account: hidden first, then without contact details', async () => {
+    const mail = vi.spyOn(mailer, 'sendMail').mockResolvedValue({ delivered: true })
+    vi.spyOn(inventory, 'sendInventoryListingDecision').mockResolvedValue()
+    const body = listing({ email: 'ramesh@example.test' })
+    const shopId = (await put(body)).body.item.shopId as string
+    await updateShopApproval(shopId, 'APPROVED')
+    const other = (await put(listing({ name: 'Next door' }))).body.item.shopId as string
+    await updateShopApproval(other, 'APPROVED')
+    const closed = (state: string, token = env.inventoryInternalToken ?? '') =>
+      request(app).put('/api/internal/shops/closed').set('x-internal-service-token', token).send({ organizationId: body.organizationId, state })
+
+    expect((await closed('HIDDEN', 'wrong')).status).toBe(403)
+    expect((await closed('SOMETHING')).status).toBe(400)
+    expect((await closed('HIDDEN')).status).toBe(200)
+    expect(await nearbyIds()).toEqual(expect.not.arrayContaining([shopId]))
+    expect((await request(app).get(`/api/public/shops/${shopId}`)).status).toBe(404)
+    // The deletion didn't go through.
+    await closed('OPEN')
+    expect(await nearbyIds()).toEqual(expect.arrayContaining([shopId, other]))
+
+    const admin = await prisma.user.create({
+      data: { fullName: 'Closing Admin', email: `admin-${randomUUID()}@example.test`, passwordHash: 'x', role: 'ADMIN' },
+    })
+    mail.mockClear()
+    await closed('GONE')
+    expect(await nearbyIds()).not.toContain(shopId)
+    expect(await nearbyIds()).toContain(other)
+    const row = await prisma.shop.findUniqueOrThrow({ where: { id: shopId }, include: { ownerProfile: { include: { user: true } } } })
+    expect(row).toMatchObject({ isActive: false, phone: '', email: null, name: 'Ramesh Kirana' })
+    expect(row.ownerProfile.user.fullName).toBe('Closed shop')
+    await vi.waitFor(() => expect(mail.mock.calls.map(([message]) => message).filter((message) => message.to === admin.email)).toEqual([
+      expect.objectContaining({ subject: 'Ramesh Kirana left NearCart' }),
+    ]))
+    await prisma.user.delete({ where: { id: admin.id } })
+    // A shop NearCart never listed.
+    expect((await request(app).put('/api/internal/shops/closed').set('x-internal-service-token', env.inventoryInternalToken ?? '').send({ organizationId: 'nobody', state: 'GONE' })).status).toBe(200)
+  })
+
   it('emails the admins once when a shop starts waiting, and tells the shop once per decision', async () => {
     const mail = vi.spyOn(mailer, 'sendMail').mockResolvedValue({ delivered: true })
     const tell = vi.spyOn(inventory, 'sendInventoryListingDecision').mockResolvedValue()

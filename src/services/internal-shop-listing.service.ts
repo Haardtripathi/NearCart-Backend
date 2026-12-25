@@ -26,6 +26,8 @@ const PARTNER_OWNER_EMAIL_DOMAIN = 'partner.nearcart.local'
 /** Closer than this, the pin was only put in a better place. */
 const MOVED_KM = 0.5
 
+const partnerOwnerEmail = (organizationId: string) => `org-${organizationId.toLowerCase()}@${PARTNER_OWNER_EMAIL_DOMAIN}`
+
 async function createOrFind<T>(find: () => Promise<T | null>, create: () => Promise<T>): Promise<T> {
   const existing = await find()
   if (existing) return existing
@@ -41,7 +43,7 @@ async function createOrFind<T>(find: () => Promise<T | null>, create: () => Prom
 }
 
 async function findOrCreateOwnerProfileId(input: InternalShopListingInput): Promise<string> {
-  const email = `org-${input.organizationId.toLowerCase()}@${PARTNER_OWNER_EMAIL_DOMAIN}`
+  const email = partnerOwnerEmail(input.organizationId)
   const find = () => prisma.shopOwnerProfile.findFirst({ where: { user: { email } } })
 
   const profile = await createOrFind(find, async () =>
@@ -212,4 +214,33 @@ async function decidePendingDetails(shopId: string, approve: boolean): Promise<S
   return updated
 }
 
-export { decidePendingDetails, saveInternalShopListing }
+/**
+ * The only owner of a shop deletes their account. HIDDEN: customers can't see or order from it any
+ * more. OPEN: the deletion didn't go through after all. GONE: the contact details go too; the row
+ * stays, because past orders point to it.
+ */
+async function closeShopsOfOrganization(organizationId: string, state: 'HIDDEN' | 'OPEN' | 'GONE'): Promise<void> {
+  const shops = await prisma.shop.findMany({ where: { inventoryOrganizationId: organizationId } })
+  if (shops.length === 0) return
+  const ids = shops.map((shop) => shop.id)
+
+  if (state !== 'GONE') {
+    await prisma.shop.updateMany({ where: { id: { in: ids } }, data: { isActive: state === 'OPEN' } })
+    bumpShopDirectoryGeneration()
+    return
+  }
+
+  await prisma.$transaction([
+    prisma.shop.updateMany({
+      where: { id: { in: ids } },
+      data: { isActive: false, publicCatalogEnabled: false, phone: '', email: null, logoImageUrl: null, fssaiNumber: null, gstin: null, pendingDetails: Prisma.DbNull },
+    }),
+    prisma.user.updateMany({ where: { email: partnerOwnerEmail(organizationId) }, data: { fullName: 'Closed shop' } }),
+  ])
+  bumpShopDirectoryGeneration()
+  void emailAdmins(`${shops[0]!.name} left NearCart`, [
+    `The owner of ${shops.map((shop) => shop.name).join(', ')} deleted their account. Customers can't see the shop any more.`,
+  ]).catch((error) => console.warn(`[shop-listing] Could not email the admins about closed shop ${ids[0]}`, error))
+}
+
+export { closeShopsOfOrganization, decidePendingDetails, saveInternalShopListing }

@@ -47,7 +47,7 @@ const PRIVACY: Section[] = [
   ]],
   ['Your choices', [
     'You can see and change your details in the app.',
-    'Customers and drivers can delete their account in the app, under Account or Profile. Your name, email address, phone number and saved addresses are then removed at once. Shops keep the orders they delivered. Shop owners write to us to close their account.',
+    'Everybody can delete their account in the app, under Account or Profile. Your name, email address, phone number and saved addresses are then removed at once. Shops keep the orders they delivered. When the only owner of a shop deletes their account, the shop closes.',
     'You can switch off messages and the place of your phone in the settings of your phone.',
     'If you are under 18, please order with a parent.',
   ]],
