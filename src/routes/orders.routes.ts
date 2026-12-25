@@ -6,6 +6,7 @@ import {
   cancelOrderHandler,
   createOrderHandler,
   createOrderReviewHandler,
+  setAvoidDriverHandler,
   getOrderByIdHandler,
   getCheckoutRequestHandler,
   respondToPartialFulfilmentHandler,
@@ -56,5 +57,6 @@ router.post(
   requireRole('CUSTOMER'),
   createOrderReviewHandler,
 )
+router.put('/orders/:orderId/avoid-driver', requireAuth, requireRole('CUSTOMER'), setAvoidDriverHandler)
 
 export default router

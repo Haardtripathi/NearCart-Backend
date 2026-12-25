@@ -1,6 +1,8 @@
 import { Router } from 'express'
 
 import {
+  answerReviewHandler,
+  listReviewsForShopHandler,
   listShopDemandHandler,
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
@@ -19,5 +21,7 @@ router.get('/internal/shops/today-status', listShopsTodayStatusHandler)
 router.patch('/internal/shops/today-status', updateShopsTodayStatusHandler)
 router.patch('/internal/shops/schedule', updateShopsScheduleHandler)
 router.put('/internal/shops/listing', saveShopListingHandler)
+router.get('/internal/shops/reviews', listReviewsForShopHandler)
+router.put('/internal/shops/reviews/:reviewId/reply', answerReviewHandler)
 
 export default router

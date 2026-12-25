@@ -7,9 +7,12 @@ import {
   shopDirectoryCacheKey,
 } from '../lib/cache'
 import { writeAuditLog } from './audit.service'
+import { sendInventoryOrderFeedback } from './inventory-client.service'
+import { sendPushToCustomer } from './push-notification.service'
+import { customerAccountKey } from '../utils/bridge-order'
 import { createHttpError } from '../utils/httpError'
 import { normalizeOptionalString } from '../utils/user'
-import type { CreateOrderReviewInput, ShopReviewsQueryInput } from '../validation/order-review.validation'
+import type { CreateOrderReviewInput, ShopReviewsQueryInput, ShopReviewsScope } from '../validation/order-review.validation'
 
 interface CreateOrderReviewOptions {
   orderId: string
@@ -67,15 +70,21 @@ function mapOrderReview(review: {
   }
 }
 
-/**
- * Public, name-only reviewer shape for `GET /public/shops/:shopId/reviews` —
- * never leaks the reviewing customer's email/phone, just a display name.
- */
+/** "Aarav Patel" is shown as "Aarav P.": anyone can read reviews. */
+function publicName(fullName: string): string {
+  const [first = '', ...rest] = fullName.trim().split(/\s+/)
+  const initial = rest.at(-1)?.match(/^\p{L}/u)?.[0]
+  return initial ? `${first} ${initial.toUpperCase()}.` : first
+}
+
+/** What anyone may read: no email, phone or full name. */
 function mapPublicOrderReview(review: {
   id: string
   rating: number
   comment: string | null
   createdAt: Date
+  shopReply: string | null
+  shopRepliedAt: Date | null
   customer: { fullName: string }
 }) {
   return {
@@ -83,7 +92,9 @@ function mapPublicOrderReview(review: {
     rating: review.rating,
     comment: review.comment,
     createdAt: review.createdAt,
-    reviewerName: review.customer.fullName,
+    reviewerName: publicName(review.customer.fullName),
+    shopReply: review.shopReply,
+    shopRepliedAt: review.shopRepliedAt,
   }
 }
 
@@ -106,7 +117,7 @@ async function createOrderReview(
 ) {
   const order = await prisma.order.findUnique({
     where: { id: options.orderId },
-    include: { review: true },
+    include: { review: true, shop: { select: { inventoryOrganizationId: true } } },
   })
 
   if (!order || order.customerUserId !== options.customerUserId) {
@@ -134,6 +145,24 @@ async function createOrderReview(
     )
   }
 
+  const organizationId = order.shop?.inventoryOrganizationId ?? order.inventoryTargetOrganizationId
+  if (order.inventorySalesOrderId && organizationId) {
+    const told = sendInventoryOrderFeedback(organizationId, order.id, {
+      customerKey: customerAccountKey(options.customerUserId),
+      driverRating: payload.driverRating,
+      avoidDriver: payload.avoidDriver,
+      shopReview: { rating: payload.rating, comment: normalizeOptionalString(payload.comment) },
+    })
+    // Stars may get lost on a bad day. "Don't send this driver again" may not.
+    if (payload.avoidDriver) {
+      await told.catch(() => {
+        throw createHttpError(503, "We couldn't send your review just now. Please try again.")
+      })
+    } else {
+      void told.catch((error: unknown) => console.warn(`[review] Stars of order ${order.id} not sent`, error))
+    }
+  }
+
   // Adversarial sweep finding: `order.review` above is a plain read-then-check — two concurrent
   // `POST /orders/:orderId/review` calls for the same order (a double-tap before the submit
   // button disables, or a client retry racing its own original request) can both pass that check
@@ -154,6 +183,8 @@ async function createOrderReview(
         shopId: order.shopRecordId,
         rating: payload.rating,
         comment: normalizeOptionalString(payload.comment),
+        driverRating: payload.driverRating ?? null,
+        avoidDriver: payload.avoidDriver ?? false,
       },
     })
   } catch (error) {
@@ -178,6 +209,102 @@ async function createOrderReview(
   })
 
   return mapOrderReview(review)
+}
+
+/** Changing your mind about "don't send this driver again". */
+async function setAvoidDriver(orderId: string, customerUserId: string, avoid: boolean): Promise<void> {
+  const order = await prisma.order.findFirst({
+    where: { id: orderId, customerUserId },
+    include: { review: true, shop: { select: { inventoryOrganizationId: true } } },
+  })
+  const organizationId = order?.shop?.inventoryOrganizationId ?? order?.inventoryTargetOrganizationId
+  if (!order?.review || !organizationId) throw createHttpError(404, 'Review not found')
+
+  await sendInventoryOrderFeedback(organizationId, order.id, { customerKey: customerAccountKey(customerUserId), avoidDriver: avoid }).catch(() => {
+    throw createHttpError(503, "We couldn't save that just now. Please try again.")
+  })
+  await prisma.orderReview.update({ where: { orderId }, data: { avoidDriver: avoid } })
+}
+
+const SHOP_REVIEWS_PER_PAGE = 20
+
+/** The shops of an organization a staff member may see. A shop without a branch is its only one. */
+function reviewsOfShops(scope: ShopReviewsScope): Prisma.OrderReviewWhereInput {
+  return {
+    shop: {
+      inventoryOrganizationId: scope.organizationId,
+      ...(scope.branchIds ? { OR: [{ inventoryBranchId: { in: scope.branchIds } }, { inventoryBranchId: null }] } : {}),
+    },
+  }
+}
+
+const REVIEW_FOR_SHOP = {
+  customer: { select: { fullName: true } },
+  order: { select: { orderNumber: true } },
+  shop: { select: { name: true } },
+} satisfies Prisma.OrderReviewInclude
+
+function mapReviewForShop(review: Prisma.OrderReviewGetPayload<{ include: typeof REVIEW_FOR_SHOP }>) {
+  return {
+    id: review.id,
+    rating: review.rating,
+    comment: review.comment,
+    createdAt: review.createdAt,
+    reviewerName: publicName(review.customer.fullName),
+    orderNumber: review.order.orderNumber,
+    shopName: review.shop.name,
+    reply: review.shopReply,
+    repliedAt: review.shopRepliedAt,
+  }
+}
+
+/** For the shop's own app: its reviews, newest first. */
+async function listReviewsForShop(scope: ShopReviewsScope & { page: number; toAnswer: boolean }) {
+  const all = reviewsOfShops(scope)
+  const waiting = { ...all, comment: { not: null }, shopReply: null }
+  const where = scope.toAnswer ? waiting : all
+  const [items, total, toAnswer, stars] = await Promise.all([
+    prisma.orderReview.findMany({
+      where,
+      include: REVIEW_FOR_SHOP,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      skip: (scope.page - 1) * SHOP_REVIEWS_PER_PAGE,
+      take: SHOP_REVIEWS_PER_PAGE,
+    }),
+    prisma.orderReview.count({ where }),
+    prisma.orderReview.count({ where: waiting }),
+    prisma.orderReview.aggregate({ where: all, _avg: { rating: true }, _count: { rating: true } }),
+  ])
+  return {
+    items: items.map(mapReviewForShop),
+    meta: {
+      page: scope.page,
+      totalPages: Math.max(1, Math.ceil(total / SHOP_REVIEWS_PER_PAGE)),
+      averageRating: stars._avg.rating,
+      reviewCount: stars._count.rating,
+      toAnswer,
+    },
+  }
+}
+
+/** The shop's public answer to a review. An empty text takes it back. */
+async function answerReview(reviewId: string, scope: ShopReviewsScope, text: string) {
+  const review = await prisma.orderReview.findFirst({ where: { ...reviewsOfShops(scope), id: reviewId } })
+  if (!review) throw createHttpError(404, 'This review is gone', { code: 'REVIEW_NOT_FOUND' })
+
+  const saved = await prisma.orderReview.update({
+    where: { id: reviewId },
+    data: { shopReply: text || null, shopRepliedAt: text ? new Date() : null },
+    include: REVIEW_FOR_SHOP,
+  })
+  if (text && !review.shopReply) {
+    void sendPushToCustomer(review.customerId, {
+      title: `${saved.shop.name} answered your review`,
+      body: text.slice(0, 140),
+      data: { orderId: review.orderId, eventType: 'REVIEW_ANSWERED' },
+    }).catch((error: unknown) => console.warn(`[review] Push for the answer to ${reviewId} failed`, error))
+  }
+  return mapReviewForShop(saved)
 }
 
 async function listShopReviews(shopId: string, query: ShopReviewsQueryInput) {
@@ -289,5 +416,13 @@ async function getShopRatingSummaries(
   return summaries
 }
 
-export { createOrderReview, getShopRatingSummaries, getShopRatingSummary, listShopReviews }
+export {
+  answerReview,
+  createOrderReview,
+  getShopRatingSummaries,
+  getShopRatingSummary,
+  listReviewsForShop,
+  listShopReviews,
+  setAvoidDriver,
+}
 export type { ShopRatingSummary }

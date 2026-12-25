@@ -14,8 +14,10 @@ import {
 import { kvDel, kvSetNx } from '../lib/kvStore'
 import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
 import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
+import { answerReview, listReviewsForShop } from '../services/order-review.service'
 import { listShopDemand } from '../services/search-misses.service'
 import { internalShopListingSchema } from '../validation/internal.validation'
+import { internalShopReviewsSchema, shopReviewReplySchema } from '../validation/order-review.validation'
 import { updateShopScheduleSchema, updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
 const orderEventSchema = z.object({
@@ -222,7 +224,26 @@ async function listShopDemandHandler(request: Request, response: Response, next:
   }
 }
 
+async function listReviewsForShopHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    response.status(200).json(await listReviewsForShop(internalShopReviewsSchema.parse(request.query)))
+  } catch (error) {
+    next(error)
+  }
+}
+
+async function answerReviewHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const { text, ...scope } = shopReviewReplySchema.parse(request.body)
+    response.status(200).json({ item: await answerReview(request.params.reviewId as string, scope, text) })
+  } catch (error) {
+    next(error)
+  }
+}
+
 export {
+  answerReviewHandler,
+  listReviewsForShopHandler,
   listShopDemandHandler,
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,

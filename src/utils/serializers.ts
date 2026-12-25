@@ -195,6 +195,10 @@ function mapOrderReviewSummary(review: OrderReview) {
     rating: review.rating,
     comment: review.comment,
     createdAt: review.createdAt,
+    driverRating: review.driverRating,
+    avoidDriver: review.avoidDriver,
+    shopReply: review.shopReply,
+    shopRepliedAt: review.shopRepliedAt,
   }
 }
 

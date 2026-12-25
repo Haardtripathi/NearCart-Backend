@@ -753,6 +753,23 @@ async function updateInventoryDeliveryDetails(input: {
   )
 }
 
+/** What the customer thinks of the driver and the shop. Safe to repeat. */
+async function sendInventoryOrderFeedback(
+  organizationId: string,
+  externalOrderId: string,
+  feedback: {
+    customerKey: string
+    driverRating?: number | null | undefined
+    avoidDriver?: boolean | undefined
+    shopReview?: { rating: number; comment: string | null } | undefined
+  },
+): Promise<void> {
+  await inventoryRequest<unknown>(
+    `${MARKETPLACE_BRIDGE_PREFIX}/organizations/${organizationId}/sales-orders/by-external/${externalOrderId}/feedback`,
+    { method: 'POST', body: feedback },
+  )
+}
+
 /** The customer's side of an order's chats; `path` is what comes after `/chats`. */
 async function callInventoryOrder<T>(
   organizationId: string,
@@ -870,6 +887,7 @@ export {
   respondToInventoryPartialFulfilment,
   searchInventoryShops,
   sendInventoryListingDecision,
+  sendInventoryOrderFeedback,
   sendInventoryShopOpenReminder,
 }
 

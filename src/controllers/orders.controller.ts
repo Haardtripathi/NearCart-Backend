@@ -12,7 +12,7 @@ import {
   respondToPhotoItems,
 } from '../services/orders.service'
 import { updateOrderDeliveryDetails } from '../services/delivery-details.service'
-import { createOrderReview } from '../services/order-review.service'
+import { createOrderReview, setAvoidDriver } from '../services/order-review.service'
 import { addOrderItems, cancelAddItems, startAddItems } from '../services/order-add-items.service'
 import {
   addItemsSchema,
@@ -21,7 +21,7 @@ import {
   photoItemsResponseSchema,
   partialFulfilmentResponseSchema,
 } from '../validation/orders.validation'
-import { createOrderReviewSchema } from '../validation/order-review.validation'
+import { avoidDriverSchema, createOrderReviewSchema } from '../validation/order-review.validation'
 
 async function createOrderHandler(
   request: Request,
@@ -98,6 +98,16 @@ async function cancelOrderHandler(
         timestamp: getTimestamp(),
       },
     })
+  } catch (error) {
+    next(error)
+  }
+}
+
+async function setAvoidDriverHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const { avoid } = avoidDriverSchema.parse(request.body)
+    await setAvoidDriver(request.params.orderId as string, request.auth!.userId, avoid)
+    response.status(200).json({ item: { avoidDriver: avoid } })
   } catch (error) {
     next(error)
   }
@@ -209,6 +219,7 @@ export {
   cancelOrderHandler,
   createOrderHandler,
   createOrderReviewHandler,
+  setAvoidDriverHandler,
   getOrderByIdHandler,
   getCheckoutRequestHandler,
   respondToPartialFulfilmentHandler,

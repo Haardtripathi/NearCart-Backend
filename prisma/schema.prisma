@@ -445,6 +445,11 @@ model OrderReview {
   shopId     String
   rating     Int
   comment    String?
+  driverRating  Int?
+  /// "Don't send this driver again". The driver itself is kept by NearCart-Inventory.
+  avoidDriver   Boolean   @default(false)
+  shopReply     String?
+  shopRepliedAt DateTime?
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
