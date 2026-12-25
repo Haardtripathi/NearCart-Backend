@@ -201,6 +201,8 @@ function mapOrderReviewSummary(review: OrderReview) {
     avoidDriver: review.avoidDriver,
     shopReply: review.shopReply,
     shopRepliedAt: review.shopRepliedAt,
+    // NearCart's admin took them away after a report.
+    wordsRemoved: review.removedWords !== null,
   }
 }
 

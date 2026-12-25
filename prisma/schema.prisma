@@ -460,6 +460,9 @@ model OrderReview {
   avoidDriver   Boolean   @default(false)
   shopReply     String?
   shopRepliedAt DateTime?
+  /// What the admin took away after a report. Never shown.
+  removedWords  String?
+  reports       ReviewReport[]
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
   order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
@@ -470,6 +473,21 @@ model OrderReview {
   @@index([customerId])
   // `GET /public/shops/:id/reviews` pages one shop's reviews newest-first.
   @@index([shopId, createdAt])
+}
+
+/// One per customer or shop. See review-reports.service.ts.
+model ReviewReport {
+  id          String      @id @default(cuid())
+  reviewId    String
+  /// "customer:<user id>" or "shop:<inventory organization id>"
+  reporterKey String
+  reason      String
+  createdAt   DateTime    @default(now())
+  decidedAt   DateTime?
+  review      OrderReview @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@unique([reviewId, reporterKey])
+  @@index([decidedAt, createdAt])
 }
 
 model AuditLog {

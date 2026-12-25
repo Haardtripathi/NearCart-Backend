@@ -33,10 +33,16 @@ const internalShopReviewsSchema = shopReviewsScopeSchema.extend({
 /** An empty text takes the answer back. */
 const shopReviewReplySchema = shopReviewsScopeSchema.extend({ text: z.string().trim().max(500) })
 
+const reviewReportSchema = z.object({ reason: z.enum(['RUDE', 'PRIVATE', 'NOT_TRUE', 'OTHER']) })
+const shopReviewReportSchema = shopReviewsScopeSchema.extend(reviewReportSchema.shape)
+const reviewDecisionSchema = z.object({ decision: z.enum(['KEEP', 'REMOVE_WORDS', 'REMOVE_ANSWER']) })
+
+type ReviewReportReason = z.infer<typeof reviewReportSchema>['reason']
+type ReviewDecision = z.infer<typeof reviewDecisionSchema>['decision']
 type CreateOrderReviewInput = z.infer<typeof createOrderReviewSchema>
 type ShopReviewsQueryInput = z.infer<typeof shopReviewsQuerySchema>
 
 type ShopReviewsScope = z.infer<typeof shopReviewsScopeSchema>
 
-export { avoidDriverSchema, createOrderReviewSchema, internalShopReviewsSchema, shopReviewReplySchema, shopReviewsQuerySchema }
-export type { CreateOrderReviewInput, ShopReviewsQueryInput, ShopReviewsScope }
+export { avoidDriverSchema, createOrderReviewSchema, internalShopReviewsSchema, reviewDecisionSchema, reviewReportSchema, shopReviewReplySchema, shopReviewReportSchema, shopReviewsQuerySchema }
+export type { CreateOrderReviewInput, ReviewDecision, ReviewReportReason, ShopReviewsQueryInput, ShopReviewsScope }

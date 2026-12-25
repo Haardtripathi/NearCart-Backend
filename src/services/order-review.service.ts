@@ -423,6 +423,8 @@ export {
   getShopRatingSummary,
   listReviewsForShop,
   listShopReviews,
+  publicName,
+  reviewsOfShops,
   setAvoidDriver,
 }
 export type { ShopRatingSummary }

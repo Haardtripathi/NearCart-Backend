@@ -10,9 +10,9 @@ import { randomUUID } from 'node:crypto'
 
 import { Prisma, type Shop } from '@prisma/client'
 
-import { sendMail } from '../config/mailer'
 import { bumpShopDirectoryGeneration } from '../lib/cache'
 import prisma from '../lib/prisma'
+import { emailAdmins } from '../utils/admin-mail'
 import { haversineDistanceKm } from '../utils/geo'
 import { createHttpError } from '../utils/httpError'
 import { hashPassword } from '../utils/password'
@@ -87,19 +87,6 @@ async function emailAdminsAboutNewDetails(shop: Shop, { name, address }: Pending
       : []),
     'Open Approvals in the NearCart admin pages to decide.',
   ])
-}
-
-async function emailAdmins(subject: string, lines: string[]): Promise<void> {
-  const admins = await prisma.user.findMany({ where: { role: 'ADMIN', isActive: true }, select: { email: true } })
-  const escape = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  for (const admin of admins) {
-    await sendMail({
-      to: admin.email,
-      subject,
-      text: lines.join('\n\n'),
-      html: lines.map((line) => `<p>${escape(line)}</p>`).join(''),
-    })
-  }
 }
 
 async function saveInternalShopListing(input: InternalShopListingInput) {

@@ -15,9 +15,10 @@ import { kvDel, kvSetNx } from '../lib/kvStore'
 import { notifyCustomerOfChatMessage } from '../services/order-chat.service'
 import { notifyCustomerOfCaseUpdate } from '../services/order-help.service'
 import { answerReview, listReviewsForShop } from '../services/order-review.service'
+import { decideReportedReview, listReportedReviews, reportReviewAsShop } from '../services/review-reports.service'
 import { listShopDemand } from '../services/search-misses.service'
 import { internalShopListingSchema } from '../validation/internal.validation'
-import { internalShopReviewsSchema, shopReviewReplySchema } from '../validation/order-review.validation'
+import { internalShopReviewsSchema, reviewDecisionSchema, shopReviewReplySchema, shopReviewReportSchema } from '../validation/order-review.validation'
 import { updateShopScheduleSchema, updateShopTodayStatusSchema } from '../validation/shop-owner.validation'
 
 const orderEventSchema = z.object({
@@ -244,12 +245,42 @@ async function answerReviewHandler(request: Request, response: Response, next: N
   }
 }
 
+async function reportReviewAsShopHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    const { reason, ...scope } = shopReviewReportSchema.parse(request.body)
+    await reportReviewAsShop(request.params.reviewId as string, scope, reason)
+    response.status(200).json({ ok: true })
+  } catch (error) {
+    next(error)
+  }
+}
+
+async function listReportedReviewsHandler(_request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    response.status(200).json({ items: await listReportedReviews() })
+  } catch (error) {
+    next(error)
+  }
+}
+
+async function decideReportedReviewHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    await decideReportedReview(request.params.reviewId as string, reviewDecisionSchema.parse(request.body).decision)
+    response.status(200).json({ ok: true })
+  } catch (error) {
+    next(error)
+  }
+}
+
 export {
   answerReviewHandler,
+  decideReportedReviewHandler,
+  listReportedReviewsHandler,
   listReviewsForShopHandler,
   listShopDemandHandler,
   listShopsTodayStatusHandler,
   receiveInventoryOrderEventHandler,
+  reportReviewAsShopHandler,
   saveShopListingHandler,
   updateShopsScheduleHandler,
   updateShopsTodayStatusHandler,

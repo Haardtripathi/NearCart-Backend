@@ -13,6 +13,7 @@ import {
 } from '../services/orders.service'
 import { updateOrderDeliveryDetails } from '../services/delivery-details.service'
 import { createOrderReview, setAvoidDriver } from '../services/order-review.service'
+import { reportReviewAsCustomer } from '../services/review-reports.service'
 import { addOrderItems, cancelAddItems, startAddItems } from '../services/order-add-items.service'
 import {
   addItemsSchema,
@@ -21,7 +22,7 @@ import {
   photoItemsResponseSchema,
   partialFulfilmentResponseSchema,
 } from '../validation/orders.validation'
-import { avoidDriverSchema, createOrderReviewSchema } from '../validation/order-review.validation'
+import { avoidDriverSchema, createOrderReviewSchema, reviewReportSchema } from '../validation/order-review.validation'
 
 async function createOrderHandler(
   request: Request,
@@ -137,6 +138,15 @@ async function createOrderReviewHandler(
   }
 }
 
+async function reportReviewHandler(request: Request, response: Response, next: NextFunction): Promise<void> {
+  try {
+    await reportReviewAsCustomer(request.params.reviewId as string, request.auth!.userId, reviewReportSchema.parse(request.body).reason)
+    response.status(200).json({ ok: true })
+  } catch (error) {
+    next(error)
+  }
+}
+
 async function respondToPartialFulfilmentHandler(
   request: Request,
   response: Response,
@@ -219,6 +229,7 @@ export {
   cancelOrderHandler,
   createOrderHandler,
   createOrderReviewHandler,
+  reportReviewHandler,
   setAvoidDriverHandler,
   getOrderByIdHandler,
   getCheckoutRequestHandler,
