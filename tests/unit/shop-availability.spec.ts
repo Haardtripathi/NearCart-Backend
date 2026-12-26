@@ -87,6 +87,15 @@ describe('too busy for a while', () => {
     expect(note(shop, '2026-12-25T18:00')).toBe('Busy, back at 6:30 PM')
     expect(note(shop, '2026-12-25T18:30')).toBeNull()
   })
+
+  it('never promises a time after closing or inside the break', () => {
+    const late = { pausedUntil: ist('2026-12-25T22:20') }
+    expect(note(late, '2026-12-25T21:50')).toBe('Opens at 7:00 AM')
+    expect(getShopClosedInfo({ ...base, ...late }, ist('2026-12-25T21:50'))?.kind).toBe('PAUSED')
+    expect(note({ ...late, weeklyOffDays: '6' }, '2026-12-25T21:50')).toBe('Closed, opens Sun 27 Dec')
+    const lunch = { pausedUntil: ist('2026-12-25T13:10'), breakStart: '13:00', breakEnd: '16:00' }
+    expect(note(lunch, '2026-12-25T12:40')).toBe('Busy, back at 4:00 PM')
+  })
 })
 
 describe('hours in words', () => {

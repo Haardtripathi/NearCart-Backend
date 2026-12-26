@@ -53,6 +53,8 @@ describe('the hours on offer', () => {
     expect(starts({ breakStart: '13:00', breakEnd: '16:00' }, '2026-12-25T10:00').filter((slot) => slot.startsWith('25')))
       .toEqual(['25 11:00', '25 12:00', '25 16:00', '25 17:00', '25 18:00', '25 19:00', '25 20:00'])
     expect(starts({ pausedUntil: ist('2026-12-25T12:30') }, '2026-12-25T12:00')[0]).toBe('25 14:00')
+    // Paused until after closing: the shop looks again when it opens tomorrow.
+    expect(answers({ pausedUntil: ist('2026-12-25T21:20') }, '2026-12-25T20:50')).toBe(ist('2026-12-26T08:00').toISOString())
     expect(answers({ breakStart: '13:00', breakEnd: '16:00' }, '2026-12-25T14:00')).toBe(ist('2026-12-25T16:00').toISOString())
   })
 

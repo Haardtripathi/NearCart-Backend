@@ -118,6 +118,17 @@ function isWithinHours(shop: Pick<ShopHoursSource, 'openingTime' | 'closingTime'
     : current >= opening && current <= closing
 }
 
+/** When a paused shop takes orders again today; null when it closes before that. */
+function pauseEndsAt(shop: ShopHoursSource): Date | null {
+  const end = shop.pausedUntil as Date
+  if (isWithinHours(shop, end) === false) return null
+  const breakEnd = currentBreakEnd(shop, end)
+  if (breakEnd == null) return end
+  const minutes = (breakEnd - shopLocalMinutes(end) + 24 * 60) % (24 * 60)
+  const afterBreak = new Date(end.getTime() + minutes * 60_000)
+  return isWithinHours(shop, afterBreak) === false ? null : afterBreak
+}
+
 /** Whether the shop's clock says open (hours, break and pause); null when it has no hours set. */
 function isShopOpenNow(shop: ShopHoursSource, now: Date = new Date()): boolean | null {
   if (isPaused(shop, now) || currentBreakEnd(shop, now) != null) return false
@@ -230,18 +241,22 @@ function getShopClosedInfo(
   }
 
   // The first two only say something about a shop that is open for the day.
-  if (status === 'OPEN' && isPaused(shop, now)) {
-    const back = clockText(shopLocalMinutes(shop.pausedUntil as Date))
+  const paused = status === 'OPEN' && isPaused(shop, now)
+  const pauseEnd = paused ? pauseEndsAt(shop) : null
+  if (pauseEnd) {
+    const back = clockText(shopLocalMinutes(pauseEnd))
     return { kind: 'PAUSED', note: `Busy, back at ${back}`, sentence: `is very busy right now. It takes orders again at ${back}.`, reason: null }
   }
 
   const breakEnd = currentBreakEnd(shop, now)
-  if (status === 'OPEN' && breakEnd != null && isWithinHours(shop, now) !== false) {
+  if (status === 'OPEN' && !paused && breakEnd != null && isWithinHours(shop, now) !== false) {
     const back = clockText(breakEnd)
     return { kind: 'BREAK', note: `Break till ${back}`, sentence: `is on a break. It opens again at ${back}.`, reason: null }
   }
 
-  if (isWithinHours(shop, now) === false) {
+  // A pause that lasts past closing time is the end of the shop's day. It stays a pause for the
+  // shop itself, whose app offers to take orders again.
+  if (paused || isWithinHours(shop, now) === false) {
     const opening = parseTimeToMinutes(shop.openingTime) ?? 0
     // After closing time, "opens at 7:00 AM" would be wrong when tomorrow is a day off.
     const isTomorrow = shopLocalMinutes(now) > opening
@@ -249,7 +264,7 @@ function getShopClosedInfo(
     const back = closure ? dayText(closure.opensOn) : clockText(opening)
     const when = closure ? `on ${back}` : `at ${back}`
     return {
-      kind: 'HOURS',
+      kind: paused ? 'PAUSED' : 'HOURS',
       note: closure ? `Closed, opens ${back}` : `Opens at ${back}`,
       sentence: `is closed right now. It opens ${when}.`,
       reason: `opens ${when}`,
@@ -356,9 +371,11 @@ function openDays(shop: SlotSource, now: Date): string[] {
 function shopAnswersAt(shop: SlotSource, now: Date = new Date()): Date | null {
   if (getShopTodayStatus(shop, now) === 'OPEN') {
     if (isShopOpenNow(shop, now) !== false) return now
-    if (isPaused(shop, now)) return shop.pausedUntil
+    const paused = isPaused(shop, now)
+    const pauseEnd = paused ? pauseEndsAt(shop) : null
+    if (pauseEnd) return pauseEnd
     const breakEnd = currentBreakEnd(shop, now)
-    if (breakEnd != null && isWithinHours(shop, now) !== false) {
+    if (!paused && breakEnd != null && isWithinHours(shop, now) !== false) {
       const end = dayAt(toShopBusinessDayKey(shop, now), breakEnd)
       return end > now ? end : new Date(end.getTime() + DAY_MS)
     }
