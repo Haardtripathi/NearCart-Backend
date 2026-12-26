@@ -353,6 +353,8 @@ function mapCatalogItemForPublicApi(item: InventoryCatalogItem) {
     stockStatus: item.stockStatus,
     availableQty: item.availableQty,
     maxPerOrder: item.maxPerOrder ?? null,
+    foodType: item.foodType ?? null,
+    photos: item.photos ?? [],
     isAvailable: item.isAvailable,
     unitLabel: item.unitLabel,
     hasVariants: item.hasVariants,
@@ -430,6 +432,7 @@ function mapAvailabilityItem(
     quantityAccepted: item.quantityAccepted,
     availableQty: item.availableQuantity,
     maxPerOrder: product.maxPerOrder ?? null,
+    foodType: product.foodType ?? null,
     stockStatus: item.stockStatus,
     status: item.status,
     code: item.code ?? null,
@@ -1219,6 +1222,7 @@ async function searchCatalogsOfShops(
   query: string,
   shops: PublicShopSummaryRow[],
   language?: string | null,
+  vegOnly = false,
 ): Promise<ShopSearchAnswer> {
   if (shops.length === 0) return { groups: [], correctedQuery: null, scoreOf: () => 0 }
   try {
@@ -1226,6 +1230,7 @@ async function searchCatalogsOfShops(
       shops: shops.map((shop) => ({ organizationId: shop.inventoryOrganizationId!, branchId: shop.inventoryBranchId! })),
       search: query,
       limitPerShop: SEARCH_PER_SHOP_RESULT_CAP,
+      vegOnly,
       language,
     })
     const foundByBranch = new Map(answer.shops.map((found) => [found.branchId, found]))
@@ -1241,16 +1246,17 @@ async function searchCatalogsOfShops(
     if ((error as { status?: number }).status !== 404) throw error
   }
 
-  return { groups: await searchShopByShop(query, shops, language), correctedQuery: null, scoreOf: (item) => searchRelevance(item, query) }
+  return { groups: await searchShopByShop(query, shops, language, vegOnly), correctedQuery: null, scoreOf: (item) => searchRelevance(item, query) }
 }
 
-async function searchShopByShop(query: string, shops: PublicShopSummaryRow[], language?: string | null): Promise<FannedOutShopCatalog[]> {
+async function searchShopByShop(query: string, shops: PublicShopSummaryRow[], language?: string | null, vegOnly = false): Promise<FannedOutShopCatalog[]> {
   const plan = planProductSearch(query)
   const answered = await fanOutCatalogAcrossShops(shops, (shop) => ({
     organizationId: shop.inventoryOrganizationId!,
     branchId: shop.inventoryBranchId!,
     search: plan.search,
     inStockOnly: true,
+    vegOnly,
     sort: 'featured',
     page: 1,
     limit: plan.limit,
@@ -1278,6 +1284,7 @@ async function searchPublicCatalog(
     city?: string | null
     limit?: number
     language?: string | null
+    vegOnly?: boolean
     customerCoordinates?: CustomerCoordinates | null
   },
 ) {
@@ -1287,7 +1294,7 @@ async function searchPublicCatalog(
     SEARCH_FANOUT_SHOP_CAP,
     options?.customerCoordinates,
   )
-  const { groups, correctedQuery, scoreOf } = await searchCatalogsOfShops(query, candidateShops, options?.language)
+  const { groups, correctedQuery, scoreOf } = await searchCatalogsOfShops(query, candidateShops, options?.language, options?.vegOnly)
   // Interleave EVERYTHING the shops returned (keeps shop variety among equals), then rank by
   // relevance — a stable sort, so ties keep the interleaved order — and only then cut to `limit`.
   const merged = interleaveShopResults(groups, Number.MAX_SAFE_INTEGER)
@@ -1451,6 +1458,7 @@ async function listPublicShopCatalog(
     category: query.category,
     brand: query.brand,
     inStockOnly: query.inStockOnly,
+    vegOnly: query.vegOnly,
     page: query.page,
     limit: query.limit,
     sort: query.sort,

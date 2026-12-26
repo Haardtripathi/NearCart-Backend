@@ -94,6 +94,7 @@ async function searchPublicCatalogHandler(
       city: query.city || undefined,
       limit: query.limit,
       language: query.lang || undefined,
+      vegOnly: query.vegOnly,
       customerCoordinates:
         query.lat != null && query.lng != null ? { latitude: query.lat, longitude: query.lng } : null,
     })

@@ -58,6 +58,10 @@ interface InventoryCatalogItem {
   availableQty: number
   /** The shop's own limit per order; `availableQty` already respects it. Absent = an older deployment. */
   maxPerOrder?: number | null
+  /** The mark on the pack; null = not food, or the shop didn't say. */
+  foodType?: 'VEG' | 'NON_VEG' | null
+  /** Only filled when there is more than one photo. */
+  photos?: string[]
   isAvailable: boolean
   category: {
     id: string
@@ -363,6 +367,7 @@ async function listInventoryCatalog(input: {
   category?: string | null
   brand?: string | null
   inStockOnly?: boolean
+  vegOnly?: boolean
   page?: number
   limit?: number
   sort?: CatalogSort
@@ -377,6 +382,7 @@ async function listInventoryCatalog(input: {
         category: input.category ?? undefined,
         brand: input.brand ?? undefined,
         inStockOnly: input.inStockOnly,
+        vegOnly: input.vegOnly || undefined,
         page: input.page,
         limit: input.limit,
         sort: input.sort,
@@ -398,12 +404,13 @@ async function searchInventoryShops(input: {
   shops: Array<{ organizationId: string; branchId: string }>
   search: string
   limitPerShop: number
+  vegOnly?: boolean
   language?: string | null
 }) {
   return inventoryRequest<InventoryShopSearchResponse>('/api/internal/marketplace/search', {
     method: 'POST',
     query: { lang: input.language ?? undefined },
-    body: { shops: input.shops, search: input.search, limitPerShop: input.limitPerShop, inStockOnly: true },
+    body: { shops: input.shops, search: input.search, limitPerShop: input.limitPerShop, inStockOnly: true, vegOnly: input.vegOnly || undefined },
     headers: withLanguageHeaders(input.language),
   })
 }

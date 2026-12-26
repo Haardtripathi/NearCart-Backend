@@ -27,6 +27,12 @@ const boundedOptionalTrimmedString = z
   .optional()
   .or(z.literal(''))
 
+/** `=false` must mean no; z.coerce.boolean() reads any text as yes. */
+const yesNoQuerySchema = z
+  .enum(['true', 'false'])
+  .optional()
+  .transform((value) => value === 'true')
+
 // Optional ad-hoc customer coordinates, used server-side (only) to compute
 // the live delivery-ETA distance term — see `delivery-eta.service.ts` /
 // `attachLiveEta` in `public-storefront.service.ts`. Anonymous browsing
@@ -55,6 +61,7 @@ const publicSearchQuerySchema = shopGeoQuerySchema.extend({
   category: boundedOptionalTrimmedString,
   city: boundedOptionalTrimmedString,
   limit: z.coerce.number().int().min(1).max(60).default(24),
+  vegOnly: yesNoQuerySchema,
   lang: boundedOptionalTrimmedString,
 })
 
@@ -69,7 +76,8 @@ const shopCatalogQuerySchema = z.object({
   search: boundedOptionalTrimmedString,
   category: boundedOptionalTrimmedString,
   brand: boundedOptionalTrimmedString,
-  inStockOnly: z.coerce.boolean().optional(),
+  inStockOnly: yesNoQuerySchema,
+  vegOnly: yesNoQuerySchema,
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   sort: z
