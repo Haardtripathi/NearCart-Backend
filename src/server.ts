@@ -3,6 +3,7 @@ import 'dotenv/config'
 import app from './app'
 import env from './config/env'
 import prisma from './lib/prisma'
+import { installDnsCache } from './utils/dnsCache'
 import { ensureBootstrapAdmin } from './services/bootstrap.service'
 import { registerInventorySyncRetrySweep } from './jobs/inventory-sync-retry-sweep'
 import { registerIssuePhotoCleanup } from './jobs/issue-photo-cleanup'
@@ -11,6 +12,8 @@ import { registerAreaRequests } from './jobs/area-requests'
 import { registerStockAlerts } from './jobs/stock-alerts'
 
 async function startServer(): Promise<void> {
+  installDnsCache()
+
   try {
     await ensureBootstrapAdmin()
   } catch (error) {

@@ -18,6 +18,8 @@ function createPrismaClient(): PrismaClient {
 
   return new PrismaClient({
     adapter,
+    // The 5 s default is too short for a slow moment on the server's network.
+    transactionOptions: { maxWait: 10_000, timeout: 20_000 },
     log: env.nodeEnv === 'development' ? ['warn', 'error'] : ['error'],
   })
 }
