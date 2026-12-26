@@ -57,7 +57,7 @@ async function matchShoppingList(input: { text: string; lat: number; lng: number
     .map((entry) => ({ ...entry, found: entry.lines.length, total: entry.lines.reduce((sum, { options }) => sum + options[0]!.pick.total, 0) }))
     .sort((a, b) => b.found - a.found || Number(b.shop.isOpenNow) - Number(a.shop.isOpenNow) || a.total - b.total)
     .slice(0, SHOPS_SHOWN)
-  return { lines: lines.map(({ text, name, count, amount }) => ({ text, name, count, amount })), leftOut, shops: ranked }
+  return { lines: lines.map(({ text, name }) => ({ text, name })), leftOut, shops: ranked }
 }
 
 export { matchShoppingList }

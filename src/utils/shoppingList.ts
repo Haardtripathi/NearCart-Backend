@@ -1,8 +1,8 @@
 /** Reading a shopping list: "1. aata 5kg", "2 pkt maggi", "अमूल दूध 500 ml x 2", "half kg sugar". */
 
-/** Weight in grams or volume in millilitres. */
+/** Weight in grams, volume in millilitres, or pieces (a dozen eggs). */
 interface Amount {
-  kind: 'g' | 'ml'
+  kind: 'g' | 'ml' | 'pc'
   value: number
 }
 
@@ -11,6 +11,8 @@ interface ListLine {
   name: string
   count: number
   amount: Amount | null
+  /** "6 eggs", not "6 packets": may be the number of pieces inside one box. */
+  bareCount: boolean
 }
 
 const LIST_MAX_LINES = 30
@@ -53,7 +55,9 @@ function packAmount(name: string | null | undefined): Amount | null {
   const text = plain(name ?? '')
   const match = text.match(new RegExp(`(?:(\\d+)\\s*[x×*]\\s*)?${START}(${NUMBER})\\s*(${UNIT})${END}`, 'u'))
   const amount = match ? toAmount(match[2]!, match[3]!) : null
-  return amount && match![1] ? { ...amount, value: amount.value * Number(match![1]) } : amount
+  if (amount) return match![1] ? { ...amount, value: amount.value * Number(match![1]) } : amount
+  const pieces = text.match(new RegExp(`${START}(\\d{1,3})\\s*(?:pcs?|pieces?|nos?|eggs?|नंग|નંગ)${END}`, 'u'))
+  return pieces && Number(pieces[1]) > 0 ? { kind: 'pc', value: Number(pieces[1]) } : null
 }
 
 const wholeCount = (value: string | undefined) => Math.min(99, Math.max(1, Math.round(Number(value) || 1)))
@@ -70,6 +74,7 @@ function readLine(raw: string): ListLine | null {
   let name = ` ${plain(text)} `
   let amount: Amount | null = null
   let count: number | null = null
+  let bareCount = false
   const take = (pattern: string, use: (match: RegExpMatchArray) => void) => {
     const match = name.match(new RegExp(pattern, 'u'))
     if (!match) return
@@ -80,10 +85,15 @@ function readLine(raw: string): ListLine | null {
   // "₹20", "rs 20": what it may cost is not a number of packs.
   take(`(?:₹|${START}rs\\.?)\\s*${NUMBER}(?:\\s*/-)?`, () => undefined)
   take(`${START}(${NUMBER})\\s*(${UNIT})${END}`, (match) => (amount = toAmount(match[1]!, match[2]!)))
-  take(`${START}(${NUMBER})?\\s*(?:dozens?|dozen|darjan|दर्जन|ડઝન)${END}`, (match) => (count = wholeCount(String(12 * Number(match[1] ?? 1)))))
+  take(`${START}(${NUMBER})?\\s*(?:dozens?|dozen|darjan|दर्जन|ડઝન)${END}`, (match) => (amount ??= { kind: 'pc', value: Math.max(1, Math.round(12 * Number(match[1] ?? 1))) }))
   if (count === null) take(`(?:${START}[x×*]\\s*(\\d{1,2})|${START}(\\d{1,2})\\s*[x×*])${END}`, (match) => (count = wholeCount(match[1] ?? match[2])))
   if (count === null) take(`${START}(\\d{1,2})\\s*${PACKS}${END}`, (match) => (count = wholeCount(match[1])))
-  if (count === null) take(`(?:^\\s*(\\d{1,2})\\s+(?=\\p{L})|[\\s\\-:=]+(\\d{1,2})\\s*$)`, (match) => (count = wholeCount(match[1] ?? match[2])))
+  if (count === null) {
+    take(`(?:^\\s*(\\d{1,2})\\s+(?=\\p{L})|[\\s\\-:=]+(\\d{1,2})\\s*$)`, (match) => {
+      count = wholeCount(match[1] ?? match[2])
+      bareCount = amount === null
+    })
+  }
 
   name = name
     .replace(new RegExp(`${START}${PACKS}${END}`, 'gu'), ' ')
@@ -91,7 +101,7 @@ function readLine(raw: string): ListLine | null {
     .replace(/(^|\s)[.\-+&']+(?=\s|$)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()
-  return /\p{L}/u.test(name) ? { text, name: name.slice(0, 60), count: count ?? 1, amount } : null
+  return /\p{L}/u.test(name) ? { text, name: name.slice(0, 60), count: count ?? 1, amount, bareCount } : null
 }
 
 /** One item per line; commas and semicolons separate items too, "1,5 kg" doesn't. The same thing is asked for once. */
@@ -115,7 +125,7 @@ interface SizeOption {
  * Prefers the biggest size that adds up exactly, then the closest one. `exact` is false when the
  * customer gets something other than what the list says.
  */
-function chooseSize(line: Pick<ListLine, 'count' | 'amount'>, sizes: SizeOption[], defaultId: string): { id: string; quantity: number; exact: boolean } | null {
+function chooseSize(line: Pick<ListLine, 'count' | 'amount' | 'bareCount'>, sizes: SizeOption[], defaultId: string): { id: string; quantity: number; exact: boolean } | null {
   const inStock = sizes.filter((size) => size.available >= 1)
   if (inStock.length === 0) return null
   const cut = (size: SizeOption, quantity: number, exact: boolean) => {
@@ -123,18 +133,22 @@ function chooseSize(line: Pick<ListLine, 'count' | 'amount'>, sizes: SizeOption[
     return { id: size.id, quantity: allowed, exact: exact && allowed === quantity }
   }
   const usual = inStock.find((size) => size.id === defaultId) ?? inStock[0]!
-  const { amount } = line
-  if (!amount) return cut(usual, line.count, true)
+  let { amount, count } = line
+  if (!amount && line.bareCount && usual.amount?.kind === 'pc' && usual.amount.value > 1) {
+    amount = { kind: 'pc', value: count }
+    count = 1
+  }
+  if (!amount) return cut(usual, count, true)
 
   const weighed = inStock.filter((size) => size.amount?.kind === amount.kind)
-  if (weighed.length === 0) return cut(usual, line.count, false)
+  if (weighed.length === 0) return cut(usual, count, false)
   const exact = weighed
     .map((size) => ({ size, times: amount.value / size.amount!.value }))
-    .filter(({ size, times }) => Number.isInteger(times) && times <= 12 && size.available >= times * line.count)
+    .filter(({ size, times }) => Number.isInteger(times) && times <= 12 && size.available >= times * count)
     .sort((a, b) => a.times - b.times)[0]
-  if (exact) return cut(exact.size, exact.times * line.count, true)
+  if (exact) return cut(exact.size, exact.times * count, true)
   const closest = weighed.reduce((best, size) => (distance(size.amount!.value, amount.value) < distance(best.amount!.value, amount.value) ? size : best))
-  return cut(closest, Math.max(1, Math.round(amount.value / closest.amount!.value)) * line.count, false)
+  return cut(closest, Math.max(1, Math.round(amount.value / closest.amount!.value)) * count, false)
 }
 
 /** How many times bigger or smaller, so 500 g is nearer to 400 g than to 1 kg. */

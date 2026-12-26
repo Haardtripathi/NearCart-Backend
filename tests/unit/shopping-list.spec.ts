@@ -18,7 +18,7 @@ describe('one line of a shopping list', () => {
     ['चीनी २ किलो', 'चीनी', 1, 'g2000'],
     ['ખાંડ ૧ કિલો', 'ખાંડ', 1, 'g1000'],
     ['- bread', 'bread', 1, null],
-    ['☐ eggs 1 dozen', 'eggs', 12, null],
+    ['☐ eggs 1 dozen', 'eggs', 1, 'pc12'],
     ['Parle-G - 4', 'parle-g', 4, null],
     ['dhaniya ₹20', 'dhaniya', 1, null],
     ['3 dettol soap', 'dettol soap', 3, null],
@@ -59,6 +59,15 @@ describe('the size that goes in the cart', () => {
     expect(pick('tomato 1.5 kg', sizes('250 g', '500 g', '1 kg'))).toEqual({ id: '500 g', quantity: 3, exact: true })
     expect(pick('sugar 1 kg x 2', sizes('500 g'))).toEqual({ id: '500 g', quantity: 4, exact: true })
     expect(pick('noodles 280 g', sizes('4 x 70 g'))).toEqual({ id: '4 x 70 g', quantity: 1, exact: true })
+  })
+
+  it('knows a dozen from a box', () => {
+    expect(pick('1 dozen eggs', sizes('6 pcs', '12 pcs'))).toEqual({ id: '12 pcs', quantity: 1, exact: true })
+    expect(pick('eggs 2 dozen', sizes('6 pcs'))).toEqual({ id: '6 pcs', quantity: 4, exact: true })
+    expect(pick('6 eggs', sizes('6 pcs'))).toEqual({ id: '6 pcs', quantity: 1, exact: true })
+    expect(pick('2 eggs', sizes('6 pcs'))).toEqual({ id: '6 pcs', quantity: 1, exact: false })
+    expect(pick('2 packet eggs', sizes('6 pcs'))).toEqual({ id: '6 pcs', quantity: 2, exact: true })
+    expect(pick('1 dozen banana', sizes('1 kg'))).toEqual({ id: '1 kg', quantity: 1, exact: false })
   })
 
   it('takes the closest one and says so when nothing adds up', () => {
