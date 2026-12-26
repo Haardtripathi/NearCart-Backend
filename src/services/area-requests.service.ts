@@ -2,10 +2,10 @@ import prisma from '../lib/prisma'
 import { effectiveServiceRadiusKm, haversineDistanceKm } from '../utils/geo'
 import { buildMeta } from '../utils/response'
 import { PUBLIC_DELIVERING_SHOP_WHERE } from './public-storefront.service'
-import { sendPushToCustomer } from './push-notification.service'
+import { tellCustomerOnce } from './customer-notice.service'
 
 /**
- * "Tell me when you're here": a customer with no shop in reach leaves the place, and gets one push
+ * "Tell me when you're here": a customer with no shop in reach leaves the place, and hears once
  * once a shop delivers there. Admins see where people wait, so they know where to look for shops.
  */
 
@@ -70,7 +70,7 @@ async function tellWaitingAreas(now: Date = new Date()): Promise<number> {
     // Deleted first, so nobody is told twice, also when two runs overlap.
     const { count } = await prisma.areaRequest.deleteMany({ where: { userId } })
     if (count === 0) continue
-    await sendPushToCustomer(userId, {
+    await tellCustomerOnce(userId, {
       title: 'NearCart is in your area now',
       body: inReach.length === 1 ? `${nearest.name} delivers to you.` : `${nearest.name} and ${inReach.length - 1} more deliver to you.`,
       data: { eventType: 'AREA_OPEN', shopSlug: nearest.slug, shopName: nearest.name },

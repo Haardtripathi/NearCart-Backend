@@ -5,6 +5,9 @@ import { beforeEach, expect, it, vi } from 'vitest'
 const push = vi.hoisted(() => vi.fn())
 vi.mock('../../src/services/push-notification.service', () => ({ sendPushToCustomer: push, sendPushToTokens: vi.fn() }))
 
+const mail = vi.hoisted(() => vi.fn(async () => undefined))
+vi.mock('../../src/config/mailer', async (original) => ({ ...(await original<typeof import('../../src/config/mailer')>()), sendMail: mail }))
+
 import app from '../../src/app'
 import env from '../../src/config/env'
 import prisma from '../../src/lib/prisma'
@@ -26,6 +29,7 @@ const shopAt = async (latitude: number, longitude: number, data: object = {}) =>
 beforeEach(async () => {
   await prisma.areaRequest.deleteMany()
   push.mockReset()
+  mail.mockClear()
 })
 
 it('keeps one rounded place per customer, and forgets it on request', async () => {
@@ -56,6 +60,20 @@ it('waits until a shop delivers there, and tells the customer once', async () =>
   expect(await tellWaitingAreas()).toBe(0)
   expect(push).toHaveBeenCalledTimes(1)
   expect(await prisma.areaRequest.count()).toBe(1)
+  // No phone to push to (website only): an email instead, or nobody would ever tell them.
+  const { email } = await prisma.user.findUniqueOrThrow({ where: { id: near.userId } })
+  expect(mail).toHaveBeenCalledTimes(1)
+  expect(mail).toHaveBeenCalledWith(expect.objectContaining({ to: email, subject: expect.stringContaining('in your area'), text: expect.stringContaining('Island Kirana delivers to you.') }))
+})
+
+it('sends no email to somebody whose phone gets the push', async () => {
+  const customer = await registerVerifiedCustomer()
+  await prisma.deviceToken.create({ data: { ownerType: 'CUSTOMER', ownerId: customer.userId, expoPushToken: `ExponentPushToken[area-${customer.userId}]` } })
+  await call(customer, 'put', { lat: 12.5, lng: 73.1 })
+  await shopAt(12.5, 73.1)
+  expect(await tellWaitingAreas()).toBe(1)
+  expect(push).toHaveBeenCalledTimes(1)
+  expect(mail).not.toHaveBeenCalled()
 })
 
 it('shows admins how many wait where, never who', async () => {

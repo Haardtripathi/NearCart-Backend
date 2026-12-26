@@ -4,7 +4,7 @@ import { buildMeta } from '../utils/response'
 import { getShopTodayStatus, isShopOpenNow } from '../utils/shop-availability'
 import { checkInventoryAvailability } from './inventory-client.service'
 import { getMappedPublicShop, PUBLIC_SHOP_WHERE } from './public-storefront.service'
-import { sendPushToCustomer } from './push-notification.service'
+import { tellCustomerOnce } from './customer-notice.service'
 
 /**
  * "Tell me when it's back": a customer taps it on a sold-out item, and gets one push once the shop
@@ -129,7 +129,7 @@ async function tellCustomers(shop: AlertWithShop['shop'], waiting: AlertWithShop
     // Deleted first, so nobody is told twice, also when two runs overlap.
     const { count } = await prisma.stockAlert.deleteMany({ where: { id: { in: own.map((alert) => alert.id) } } })
     if (count === 0) continue
-    await sendPushToCustomer(userId, {
+    await tellCustomerOnce(userId, {
       title: 'Back in stock',
       body: `${joinNames(own.map((alert) => nameOfVariantInStock.get(alert.variantId)!))} back at ${shop.name}.`,
       data: { eventType: 'STOCK_BACK', shopSlug: shop.slug, shopName: shop.name },

@@ -1,4 +1,5 @@
 import env from '../config/env'
+import { escapeHtml } from '../utils/html'
 
 /**
  * The privacy policy and the terms, as plain pages the three apps and the websites link to.
@@ -14,6 +15,7 @@ const PRIVACY: Section[] = [
     'We keep your name, email address, phone number and saved addresses with their place on the map. Your password is stored scrambled, so nobody can read it.',
     'We keep your orders with your notes, photos, chats, ratings and requests for help.',
     'The app reads the place of your phone only when you allow it, to show shops nearby and to fill in an address. It does not do that in the background.',
+    'If you ask us to tell you when a shop delivers to you, we keep that place, about 100 metres exact, until you hear from us or take it back, for 180 days at most.',
     'If you search for something and no shop nearby has it, we keep the word for 30 days. Shops see how many people looked for it, never who.',
   ]],
   ['Who sees your details', [
@@ -83,7 +85,6 @@ const TERMS: Section[] = [
   ]],
 ]
 
-const escapeHtml = (text: string) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 function page(title: string, intro: string, sections: Section[], other: { href: string; label: string }): string {
   const contact = `<a href="mailto:${escapeHtml(env.supportEmail)}">${escapeHtml(env.supportEmail)}</a>`
