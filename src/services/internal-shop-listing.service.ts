@@ -235,6 +235,8 @@ async function closeShopsOfOrganization(organizationId: string, state: 'HIDDEN' 
       where: { id: { in: ids } },
       data: { isActive: false, publicCatalogEnabled: false, phone: '', email: null, logoImageUrl: null, fssaiNumber: null, gstin: null, pendingDetails: Prisma.DbNull },
     }),
+    // Closed while still waiting: nothing left for an admin to approve.
+    prisma.shop.updateMany({ where: { id: { in: ids }, approvalStatus: 'PENDING' }, data: { approvalStatus: 'REJECTED' } }),
     prisma.user.updateMany({ where: { email: partnerOwnerEmail(organizationId) }, data: { fullName: 'Closed shop' } }),
   ])
   bumpShopDirectoryGeneration()

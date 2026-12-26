@@ -223,6 +223,11 @@ describe('listing a shop that signed up in the Partner app', () => {
       expect.objectContaining({ subject: 'Ramesh Kirana left NearCart' }),
     ]))
     await prisma.user.delete({ where: { id: admin.id } })
+    // Closed before anybody approved it: it leaves the admin's queue.
+    const early = listing({ name: 'Never Opened' })
+    const earlyId = (await put(early)).body.item.shopId as string
+    await request(app).put('/api/internal/shops/closed').set('x-internal-service-token', env.inventoryInternalToken ?? '').send({ organizationId: early.organizationId, state: 'GONE' })
+    expect((await prisma.shop.findUniqueOrThrow({ where: { id: earlyId } })).approvalStatus).toBe('REJECTED')
     // A shop NearCart never listed.
     expect((await request(app).put('/api/internal/shops/closed').set('x-internal-service-token', env.inventoryInternalToken ?? '').send({ organizationId: 'nobody', state: 'GONE' })).status).toBe(200)
   })
