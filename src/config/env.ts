@@ -202,6 +202,11 @@ const env = {
   // Service-account private keys are typically stored with literal "\n" sequences in .env files;
   // real newlines are restored here so admin.credential.cert() gets a valid PEM.
   firebasePrivateKey: (process.env.FIREBASE_PRIVATE_KEY || '').replace(/\\n/g, '\n'),
+  // Reading a photo of a shopping list (paid, on Replicate). No token = customers can only type it.
+  listPhotoToken: process.env.LIST_PHOTO_REPLICATE_TOKEN || '',
+  listPhotoModel: process.env.LIST_PHOTO_MODEL || 'openai/gpt-4.1-mini',
+  // What the model calls its list of pictures; it differs per model.
+  listPhotoImageField: process.env.LIST_PHOTO_IMAGE_FIELD || 'image_input',
   // Cloudinary (real shop-photo upload) — `cloudinary`/`multer` were already dependencies before
   // this was wired up. All optional; uploads.service.ts throws a clear 503 until these are set,
   // rather than crashing at boot, matching the existing lazy-config pattern used for Firebase.

@@ -1,4 +1,4 @@
-import { authRateLimiter, orderPhotoRateLimiter } from '../middleware/rateLimit'
+import { authRateLimiter, listPhotoRateLimiter, orderPhotoRateLimiter, shoppingListRateLimiter } from '../middleware/rateLimit'
 import { uploadOrderPhotoHandler } from '../modules/uploads/uploads.controller'
 import { parseShopLogoUpload } from '../modules/uploads/uploads.routes'
 import { Router } from 'express'
@@ -24,6 +24,7 @@ import { getCustomerLoyaltyHandler } from '../controllers/loyalty.controller'
 import { deleteCustomerAccountHandler } from '../controllers/account-deletion.controller'
 import { getAreaRequestHandler, removeAreaRequestHandler, saveAreaRequestHandler } from '../controllers/area-requests.controller'
 import { recordSearchMissHandler } from '../controllers/search-misses.controller'
+import { getShoppingListHandler, matchShoppingListHandler, readShoppingListPhotoHandler } from '../controllers/shopping-list.controller'
 import { addStockAlertHandler, listStockAlertsHandler, removeStockAlertHandler } from '../controllers/stock-alerts.controller'
 import { requireAuth, requireRole } from '../middleware/auth'
 
@@ -49,6 +50,9 @@ router.get('/favorites/shops/ids', listFavoriteShopIdsHandler)
 router.post('/favorites/shops/:shopId', addFavoriteShopHandler)
 router.delete('/favorites/shops/:shopId', removeFavoriteShopHandler)
 router.post('/search-misses', recordSearchMissHandler)
+router.get('/shopping-list', getShoppingListHandler)
+router.post('/shopping-list/match', shoppingListRateLimiter, matchShoppingListHandler)
+router.post('/shopping-list/photo', listPhotoRateLimiter, parseShopLogoUpload, readShoppingListPhotoHandler)
 router.get('/area-request', getAreaRequestHandler)
 router.put('/area-request', saveAreaRequestHandler)
 router.delete('/area-request', removeAreaRequestHandler)

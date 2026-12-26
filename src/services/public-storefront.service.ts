@@ -1339,6 +1339,25 @@ async function searchPublicCatalog(
 // v1 "trending" — no analytics/order-count table exists anywhere in this schema, so this is
 // explicitly featured, in-stock items from a capped set of shops, NOT a real popularity
 // ranking. `meta.strategy` says so in the response itself.
+/** One line of a shopping list: every nearby shop (or only the given one) with its best answers. */
+async function searchShopsForItems(query: string, at: CustomerCoordinates, options: { shopId?: string | undefined; language?: string | null | undefined }) {
+  const shops = options.shopId
+    ? await prisma.shop.findMany({
+        select: PUBLIC_SHOP_SUMMARY_SELECT,
+        where: { ...PUBLIC_DELIVERING_SHOP_WHERE, OR: [{ id: options.shopId }, { slug: options.shopId }] },
+      })
+    : (await fetchCandidateShops(undefined, SEARCH_FANOUT_SHOP_CAP, at)).shops
+  const { groups, scoreOf } = await searchCatalogsOfShops(query, shops, options.language)
+  const answered = groups.filter((group) => group.items.length > 0)
+  const cards = new Map((await buildPublicShopCards(answered.map((group) => group.shop), at)).map((card) => [card.id, card]))
+  return {
+    shops: answered.map(({ shop, items }) => ({
+      shop: cards.get(shop.id)!,
+      items: items.map((item) => ({ ...mapCatalogItemForPublicApi(item), relevance: scoreOf(item) })),
+    })),
+  }
+}
+
 async function computeTrendingProducts(options?: {
   category?: string | null
   city?: string | null
@@ -1648,5 +1667,6 @@ export {
   listTrendingProducts,
   mapPublicShopSummary,
   searchPublicCatalog,
+  searchShopsForItems,
   validatePublicCart,
 }

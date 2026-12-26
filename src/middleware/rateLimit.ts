@@ -140,7 +140,24 @@ const orderPhotoRateLimiter = buildRateLimiter('order-photos', {
   message: { success: false, message: 'Too many photos. Please try again later.' },
 })
 
+// Every photo costs money, every list is up to 30 searches.
+const listPhotoRateLimiter = buildRateLimiter('list-photos', {
+  windowMs: 24 * 60 * 60 * 1000,
+  max: 15,
+  keyGenerator: (request) => request.auth!.userId,
+  message: { success: false, message: 'That was a lot of photos for one day. Type your list instead.' },
+})
+
+const shoppingListRateLimiter = buildRateLimiter('shopping-lists', {
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  keyGenerator: (request) => request.auth!.userId,
+  message: { success: false, message: 'Too many tries. Please wait a few minutes.' },
+})
+
 export {
+  listPhotoRateLimiter,
+  shoppingListRateLimiter,
   orderPhotoRateLimiter,
   authRateLimiter,
   locationRateLimiter,

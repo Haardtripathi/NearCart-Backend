@@ -125,6 +125,14 @@ const searchMissSchema = z.object({
   lng: z.number().min(-180).max(180),
 })
 
+const shoppingListSchema = z.object({
+  text: z.string().trim().min(1, 'Write what you need first.').max(3000, 'This list is too long.'),
+  lat: z.number().min(-90).max(90),
+  lng: z.number().min(-180).max(180),
+  shopId: recordId.optional(),
+  lang: z.string().trim().max(10).optional(),
+})
+
 const stockAlertSchema = z.object({ shopId: recordId, productId: recordId, variantId: recordId })
 
 export {
@@ -133,6 +141,7 @@ export {
   registerDeviceTokenSchema,
   areaRequestSchema,
   searchMissSchema,
+  shoppingListSchema,
   stockAlertSchema,
   updateAddressSchema,
   updateCustomerProfileSchema,
